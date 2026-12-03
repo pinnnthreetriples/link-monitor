@@ -12,7 +12,7 @@ import (
 	"github.com/pinnnthreetriples/link-monitor/internal/adapters/localendpoint"
 )
 
-func deliverCtx(p *Peer, ctx context.Context) error {
+func deliverCtx(ctx context.Context, p *Peer) error {
 	return p.Deliver(ctx, []byte(theItem))
 }
 
@@ -32,7 +32,7 @@ func TestVerifyAnItemAfterAWarmOnlyTunnelIsConfirmedFirst(t *testing.T) {
 	// restart also ends the connection Warm opened; without this cut the test
 	// would model a pid that changes under a live connection, which cannot happen.
 	in.srv.CloseClientConnections()
-	err := deliverCtx(peer, context.Background())
+	err := deliverCtx(context.Background(), peer)
 	if in.posts.Load() != 0 {
 		t.Fatalf("an item was POSTed to a program that never confirmed the pid (Deliver = %v)", err)
 	}
@@ -43,14 +43,14 @@ func TestVerifyAnItemAfterAWarmOnlyTunnelIsConfirmedFirst(t *testing.T) {
 func TestVerifyPeerRestartOnARecycledPortGetsNoItem(t *testing.T) {
 	in := newInst(t)
 	peer, shell, _ := newVerifyPeer(t, in)
-	if err := deliverCtx(peer, context.Background()); err != nil {
+	if err := deliverCtx(context.Background(), peer); err != nil {
 		t.Fatalf("first Deliver() = %v", err)
 	}
 	in.pid.Store(9999)
 	in.srv.CloseClientConnections()
 	shell.stdout = scriptOut + markAbsent + "\r\n" // the peer's OS: the instance is gone
 
-	err := deliverCtx(peer, context.Background())
+	err := deliverCtx(context.Background(), peer)
 	if !localendpoint.NotRunning(err) {
 		t.Errorf("Deliver() = %v, want NotRunning", err)
 	}
@@ -67,12 +67,12 @@ func TestVerifyPeerRestartOnARecycledPortGetsNoItem(t *testing.T) {
 func TestVerifyRestartedInstanceIsFoundThroughTheFullCheck(t *testing.T) {
 	old, fresh := newInst(t), newInst(t)
 	peer, _, fwd := newVerifyPeer(t, old, fresh)
-	if err := deliverCtx(peer, context.Background()); err != nil {
+	if err := deliverCtx(context.Background(), peer); err != nil {
 		t.Fatalf("first Deliver() = %v", err)
 	}
 	old.pid.Store(9999)
 	old.srv.CloseClientConnections()
-	if err := deliverCtx(peer, context.Background()); err != nil {
+	if err := deliverCtx(context.Background(), peer); err != nil {
 		t.Fatalf("Deliver() after the restart = %v", err)
 	}
 	if old.posts.Load() != 1 {
@@ -95,37 +95,10 @@ func TestVerifyConcurrentDeliverWarmAndCloseLeaveNothingBehind(t *testing.T) {
 		var okCount atomic.Int32
 		stop := make(chan struct{})
 		for range 6 {
-			wg.Go(func() {
-				for {
-					select {
-					case <-stop:
-						return
-					default:
-					}
-					ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-					err := deliverCtx(peer, ctx)
-					cancel()
-					if err == nil {
-						okCount.Add(1)
-					} else if errors.Is(err, ErrClosed) {
-						return
-					}
-				}
-			})
+			wg.Go(func() { keepDelivering(peer, stop, &okCount) })
 		}
 		for range 3 {
-			wg.Go(func() {
-				for {
-					select {
-					case <-stop:
-						return
-					default:
-					}
-					if err := peer.Warm(context.Background()); errors.Is(err, ErrClosed) {
-						return
-					}
-				}
-			})
+			wg.Go(func() { keepWarming(peer, stop) })
 		}
 		time.Sleep(time.Duration(20+iter*10) * time.Millisecond)
 		if iter%2 == 0 {
@@ -152,11 +125,45 @@ func TestVerifyConcurrentDeliverWarmAndCloseLeaveNothingBehind(t *testing.T) {
 				t.Errorf("iter %d: forward %d was never closed", iter, i)
 			}
 		}
-		if err := deliverCtx(peer, context.Background()); !errors.Is(err, ErrClosed) {
+		if err := deliverCtx(context.Background(), peer); !errors.Is(err, ErrClosed) {
 			t.Errorf("Deliver after Close = %v", err)
 		}
 		in.srv.CloseClientConnections()
 		settleGoroutines(t, base)
+	}
+}
+
+// keepDelivering sends items until stop closes or the Peer is closed, counting
+// the ones reported delivered.
+func keepDelivering(peer *Peer, stop <-chan struct{}, ok *atomic.Int32) {
+	for {
+		select {
+		case <-stop:
+			return
+		default:
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		err := deliverCtx(ctx, peer)
+		cancel()
+		if err == nil {
+			ok.Add(1)
+		} else if errors.Is(err, ErrClosed) {
+			return
+		}
+	}
+}
+
+// keepWarming warms until stop closes or the Peer is closed.
+func keepWarming(peer *Peer, stop <-chan struct{}) {
+	for {
+		select {
+		case <-stop:
+			return
+		default:
+		}
+		if err := peer.Warm(context.Background()); errors.Is(err, ErrClosed) {
+			return
+		}
 	}
 }
 
@@ -172,7 +179,7 @@ func TestVerifyCloseDuringBuildClosesTheLateForward(t *testing.T) {
 		return nil   // ... and the forward comes back anyway
 	}
 	res := make(chan error, 1)
-	go func() { res <- deliverCtx(peer, context.Background()) }()
+	go func() { res <- deliverCtx(context.Background(), peer) }()
 	<-building
 	if err := peer.Close(); err != nil {
 		t.Fatalf("Close() = %v", err)
@@ -205,7 +212,7 @@ func TestVerifyAForwardThatArrivesAfterTheCallerGaveUpIsClosed(t *testing.T) {
 	fwd.before = func(context.Context, int) error { <-release; return nil }
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
-	if err := deliverCtx(peer, ctx); err == nil {
+	if err := deliverCtx(ctx, peer); err == nil {
 		t.Fatal("Deliver() = nil while the forward was stuck")
 	}
 	close(release)
@@ -221,7 +228,7 @@ func TestVerifyAForwardThatArrivesAfterTheCallerGaveUpIsClosed(t *testing.T) {
 	}
 	// And the Peer still works: the gate was released.
 	fwd.before = nil
-	if err := deliverCtx(peer, context.Background()); err != nil {
+	if err := deliverCtx(context.Background(), peer); err != nil {
 		t.Fatalf("Deliver() after the abandoned build = %v", err)
 	}
 	_ = peer.Close()
@@ -238,12 +245,12 @@ func TestVerifyCancelMidRecordDoesNotWedgeTheGate(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	res := make(chan error, 1)
-	go func() { res <- deliverCtx(peer, ctx) }()
+	go func() { res <- deliverCtx(ctx, peer) }()
 	<-blocking.started
 	// A second caller queues on the gate behind the first and is cancelled too.
 	ctx2, cancel2 := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel2()
-	if err := deliverCtx(peer, ctx2); err == nil {
+	if err := deliverCtx(ctx2, peer); err == nil {
 		t.Error("the queued caller got nil")
 	}
 	cancel()
@@ -251,7 +258,7 @@ func TestVerifyCancelMidRecordDoesNotWedgeTheGate(t *testing.T) {
 		t.Error("the cancelled caller got nil")
 	}
 	blocking.release.Store(true)
-	if err := deliverCtx(peer, context.Background()); err != nil {
+	if err := deliverCtx(context.Background(), peer); err != nil {
 		t.Fatalf("Deliver() after cancelled builds = %v", err)
 	}
 	if len(peer.gate) != 0 {
@@ -288,7 +295,7 @@ func TestVerifyAHungRequestResetsTheSessionOnceForAllWaiters(t *testing.T) {
 	peer, _, fwd := newVerifyPeer(t, first, second)
 	fwd.sessionDead.Store(true) // a half-open session: the ping goes unanswered too
 	peer.reuse = 150 * time.Millisecond
-	if err := deliverCtx(peer, context.Background()); err != nil {
+	if err := deliverCtx(context.Background(), peer); err != nil {
 		t.Fatalf("first Deliver() = %v", err)
 	}
 	var wg sync.WaitGroup
@@ -297,7 +304,7 @@ func TestVerifyAHungRequestResetsTheSessionOnceForAllWaiters(t *testing.T) {
 		wg.Go(func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			errs <- deliverCtx(peer, ctx)
+			errs <- deliverCtx(ctx, peer)
 		})
 	}
 	wg.Wait()
@@ -327,18 +334,18 @@ func TestVerifyAnAbandonedRequestDoesNotResetTheSession(t *testing.T) {
 		}
 	}
 	peer, _, fwd := newVerifyPeer(t, in)
-	if err := deliverCtx(peer, context.Background()); err != nil {
+	if err := deliverCtx(context.Background(), peer); err != nil {
 		t.Fatalf("first Deliver() = %v", err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
 	defer cancel()
-	if err := deliverCtx(peer, ctx); err == nil {
+	if err := deliverCtx(ctx, peer); err == nil {
 		t.Fatal("Deliver() = nil for a request that never answered")
 	}
 	if fwd.invalid.Load() != 0 {
 		t.Errorf("session resets = %d for a caller that gave up, want 0", fwd.invalid.Load())
 	}
-	if err := deliverCtx(peer, context.Background()); err != nil {
+	if err := deliverCtx(context.Background(), peer); err != nil {
 		t.Fatalf("the next Deliver() = %v", err)
 	}
 }
@@ -358,10 +365,10 @@ func TestVerifyASlowButHealthyTransferIsNotTakenForAHungSession(t *testing.T) {
 	}
 	peer, _, fwd := newVerifyPeer(t, in)
 	peer.reuse = 150 * time.Millisecond
-	if err := deliverCtx(peer, context.Background()); err != nil {
+	if err := deliverCtx(context.Background(), peer); err != nil {
 		t.Fatalf("first Deliver() = %v", err)
 	}
-	if err := deliverCtx(peer, context.Background()); err != nil {
+	if err := deliverCtx(context.Background(), peer); err != nil {
 		t.Fatalf("second Deliver() = %v", err)
 	}
 	if fwd.invalid.Load() != 0 || in.posts.Load() != 2 {
@@ -374,7 +381,7 @@ func TestVerifyASlowButHealthyTransferIsNotTakenForAHungSession(t *testing.T) {
 func TestVerifyConcurrentCloseClosesTheForward(t *testing.T) {
 	in := newInst(t)
 	peer, _, fwd := newVerifyPeer(t, in)
-	if err := deliverCtx(peer, context.Background()); err != nil {
+	if err := deliverCtx(context.Background(), peer); err != nil {
 		t.Fatalf("Deliver() = %v", err)
 	}
 	var wg sync.WaitGroup
@@ -391,11 +398,11 @@ func TestVerifyConcurrentCloseClosesTheForward(t *testing.T) {
 func TestVerifyA503OnAReusedTunnelIsPeerOffAndNotRetried(t *testing.T) {
 	in := newInst(t)
 	peer, _, fwd := newVerifyPeer(t, in)
-	if err := deliverCtx(peer, context.Background()); err != nil {
+	if err := deliverCtx(context.Background(), peer); err != nil {
 		t.Fatalf("first Deliver() = %v", err)
 	}
 	in.status.Store(503)
-	err := deliverCtx(peer, context.Background())
+	err := deliverCtx(context.Background(), peer)
 	if !errors.Is(err, ErrPeerOff) || localendpoint.NotRunning(err) {
 		t.Errorf("Deliver() = %v, want ErrPeerOff and not NotRunning", err)
 	}

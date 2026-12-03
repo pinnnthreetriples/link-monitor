@@ -217,6 +217,19 @@ func TestWarmOutcomesAreClassifiedLikeDeliveries(t *testing.T) {
 	if st := clip.Status(); st.Counts.Failed != 0 || len(st.Events) != 0 {
 		t.Errorf("Status() = %+v, warming never adds a failed item", st)
 	}
+}
+
+// A warm that works clears «not running», but not «sharing off there»: whoami
+// cannot see the peer's switch.
+func TestASuccessfulWarmClearsMissingButNotOff(t *testing.T) {
+	t.Parallel()
+
+	clip, _, there, _ := warmClipUnderTest(0)
+	on(t, clip)
+	ctx := context.Background()
+
+	there.failWarm(peerSharingOff())
+	clip.warmOnce(ctx, there)
 	there.failWarm(nil)
 	if !clip.warmOnce(ctx, there) || peerState(clip.Status()) != "off" {
 		t.Errorf("worked: state %q, want off kept: whoami cannot see the switch", peerState(clip.Status()))
