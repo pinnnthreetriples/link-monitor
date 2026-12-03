@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"time"
 )
 
@@ -14,6 +15,16 @@ import (
 // trip or two, so a few seconds is a verdict, not a guess.
 const reuseTimeout = 3 * time.Second
 
+// reuseFloorRate is the slowest link the reuse bound still treats as healthy:
+// each item gets one more second per this many bytes of body, so a large
+// screenshot uploading on a slow but live link is not mistaken for a half-open
+// session — which would reset the shared SSH session and send the item twice.
+const reuseFloorRate = 64 << 10
+
+// pingTimeout is how long the session gets to answer when the reuse bound fires.
+// An answer inside it says the session is alive however slow the request is.
+const pingTimeout = 2 * time.Second
+
 // ErrClosed means the Peer has been closed and will not open a tunnel again.
 var ErrClosed = errors.New("peerclip: the peer client is closed")
 
@@ -22,10 +33,17 @@ var ErrClosed = errors.New("peerclip: the peer client is closed")
 // that cannot be reset is no worse off than before.
 type invalidator interface{ Invalidate() }
 
+// pinger is the other optional half: a question to the session itself, answered
+// without opening anything. *sshx.Lazy has it. Without it a request that outlasts
+// the reuse bound is taken for a half-open session, as there is nothing to ask.
+type pinger interface {
+	Ping(ctx context.Context) error
+}
+
 // withTunnel runs fn over the Peer's tunnel, opening it first if there is none.
 //
 // fn gets the attempt's context, which for a tunnel that already existed is
-// bounded by [reuseTimeout], and whether the tunnel is one that has been used
+// watched by [guard] against [reuseTimeout], and whether the tunnel is one that has been used
 // before. try means not to wait for the tunnel's turn: a busy tunnel answers
 // [errBusy]. If the attempt on such a tunnel fails with a transport error — or the
 // far end stopped answering as the instance — the tunnel is torn down, rebuilt
@@ -37,14 +55,14 @@ type invalidator interface{ Invalidate() }
 // treats a repeated item as the same item. What is never repeated is an HTTP
 // answer of any status: it is the instance's decision, and sending the item
 // again would not change it.
-func (p *Peer) withTunnel(ctx context.Context, try bool,
+func (p *Peer) withTunnel(ctx context.Context, try bool, size int,
 	fn func(context.Context, *tunnel, bool) error,
 ) error {
 	tun, reused, err := p.acquire(ctx)
 	if err != nil {
 		return err
 	}
-	err = p.attempt(ctx, tun, reused, try, fn)
+	err = p.attempt(ctx, tun, reused, try, size, fn)
 	if err == nil || !reused || !broken(err) || ctx.Err() != nil {
 		return err
 	}
@@ -52,7 +70,7 @@ func (p *Peer) withTunnel(ctx context.Context, try bool,
 	if err != nil {
 		return err
 	}
-	return p.attempt(ctx, tun, reused, try, fn)
+	return p.attempt(ctx, tun, reused, try, size, fn)
 }
 
 // broken reports whether err means the tunnel cannot be trusted any more.
@@ -61,7 +79,7 @@ func broken(err error) bool {
 }
 
 // attempt runs fn once and tears the tunnel down if the attempt broke it.
-func (p *Peer) attempt(ctx context.Context, tun *tunnel, reused, try bool,
+func (p *Peer) attempt(ctx context.Context, tun *tunnel, reused, try bool, size int,
 	fn func(context.Context, *tunnel, bool) error,
 ) error {
 	// Waiting for the tunnel's turn is charged to the caller's budget, not to
@@ -78,19 +96,67 @@ func (p *Peer) attempt(ctx context.Context, tun *tunnel, reused, try bool,
 	}
 	defer tun.unlock()
 
-	actx := ctx
+	actx, finish := ctx, func() bool { return false }
 	if reused {
 		var cancel context.CancelFunc
-		actx, cancel = context.WithTimeout(ctx, p.reuse)
+		actx, cancel = context.WithCancel(ctx)
 		defer cancel()
+		finish = p.guard(ctx, cancel, p.reuse+time.Duration(size)*time.Second/reuseFloorRate)
 	}
 	err = fn(actx, tun, reused)
+	hung := finish()
 	if err == nil || !broken(err) || ctx.Err() != nil {
 		// A caller that gave up says nothing about the tunnel.
 		return err
 	}
-	p.discard(tun, reused && actx.Err() != nil)
+	p.discard(tun, hung)
 	return err
+}
+
+// guard watches an attempt over an existing tunnel. When bound passes without
+// the attempt finishing it asks the session whether it is alive. An answer means
+// the request is merely slow — a big body on a slow link — and it is left to
+// finish under the caller's context alone: no reset, no second send. No answer,
+// or no way to ask, means a half-open session: cancel cuts the attempt short.
+//
+// The returned function stops the watch and reports whether it cancelled the
+// attempt.
+func (p *Peer) guard(ctx context.Context, cancel context.CancelFunc, bound time.Duration) func() bool {
+	wctx, stop := context.WithCancel(ctx)
+	var hung atomic.Bool
+	exited := make(chan struct{})
+	go func() {
+		defer close(exited)
+		timer := time.NewTimer(bound)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-wctx.Done():
+			return
+		}
+		if p.sessionAnswers(wctx) || wctx.Err() != nil {
+			return
+		}
+		hung.Store(true)
+		cancel()
+	}()
+	return func() bool {
+		stop()
+		<-exited
+		return hung.Load()
+	}
+}
+
+// sessionAnswers asks the forwarder's session whether it is alive. A forwarder
+// that cannot be asked is taken not to answer.
+func (p *Peer) sessionAnswers(ctx context.Context) bool {
+	ping, ok := p.fwd.(pinger)
+	if !ok {
+		return false
+	}
+	pctx, cancel := context.WithTimeout(ctx, pingTimeout)
+	defer cancel()
+	return ping.Ping(pctx) == nil
 }
 
 // discard forgets tun and closes it. With reset set it also asks the forwarder

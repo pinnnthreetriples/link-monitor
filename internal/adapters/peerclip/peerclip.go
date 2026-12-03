@@ -160,7 +160,7 @@ func (p *Peer) Name() string { return p.name }
 // the program has to be running on both machines, and that is a normal state
 // rather than a fault.
 func (p *Peer) Deliver(ctx context.Context, text []byte) error {
-	return p.withTunnel(ctx, false, func(actx context.Context, t *tunnel, _ bool) error {
+	return p.withTunnel(ctx, false, len(text), func(actx context.Context, t *tunnel, _ bool) error {
 		return p.post(actx, t, text)
 	})
 }
@@ -171,10 +171,11 @@ func (p *Peer) Deliver(ctx context.Context, text []byte) error {
 // Errors are classified as Deliver's are: a peer with no instance running
 // answers [localendpoint.NotRunning].
 func (p *Peer) Warm(ctx context.Context) error {
-	err := p.withTunnel(ctx, true, func(actx context.Context, t *tunnel, reused bool) error {
-		if !reused {
-			return nil // just opened, and the pid was checked while opening it
-		}
+	err := p.withTunnel(ctx, true, 0, func(actx context.Context, t *tunnel, _ bool) error {
+		// Also on a tunnel just opened from a fresh record: the record was checked
+		// against the peer's process list, but the tunnel may now sit unused until
+		// the next item, and whoami pins its one connection to that pid. Without
+		// it an instance restarting meanwhile could hand its port to a stranger.
 		return t.confirm(actx)
 	})
 	if errors.Is(err, errBusy) {

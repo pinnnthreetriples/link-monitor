@@ -2,6 +2,7 @@ package peerclip
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"testing"
 )
@@ -39,6 +40,14 @@ func TestAPidMismatchRereadsTheRecordBeforeSending(t *testing.T) {
 				t.Fatalf("Deliver() = %v", err)
 			}
 			in.pid = pid
+			if pid != 0 {
+				// A restarted instance publishes itself under its new pid, and the
+				// peer's own system vouches for that one.
+				restarted := record()
+				restarted.PID = pid
+				shell.stdout = liveAnswer(t, restarted, markProcess+
+					fmt.Sprintf("%d|%s|%s", pid, peerExe, peerStart.Format(stampFormat)))
+			}
 			in.server.CloseClientConnections()
 			if err := peer.Deliver(context.Background(), []byte(theItem)); err != nil {
 				t.Fatalf("Deliver() = %v", err)

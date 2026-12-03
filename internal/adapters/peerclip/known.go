@@ -20,11 +20,16 @@ import (
 // never goes to an unrelated program handed a recycled port.
 //
 // When the remembered record does not hold up the full check runs, and its
-// result is remembered in turn. A record fresh from Record needs no whoami: the
-// peer's own operating system has just vouched for the process behind it.
+// result is remembered in turn. A record fresh from Record is trusted on the
+// peer's own word that the process exists, as it always was — unless a
+// remembered one has just failed, in which case the port has shown itself to be
+// answering as someone else and the fresh record is asked too, so a record that
+// names a live process whose listener has moved on cannot send an item to
+// whatever now holds the old port.
 func (p *Peer) build(ctx context.Context) (*tunnel, error) {
+	mode := openTrusted
 	if rec, ok := p.remembered(); ok {
-		tun, err := p.open(ctx, rec, true)
+		tun, err := p.open(ctx, rec, openRemembered)
 		if err == nil {
 			return tun, nil
 		}
@@ -32,12 +37,13 @@ func (p *Peer) build(ctx context.Context) (*tunnel, error) {
 		if !errors.Is(err, errNotThere) {
 			return nil, err
 		}
+		mode = openReverify
 	}
 	rec, err := p.Record(ctx)
 	if err != nil {
 		return nil, err
 	}
-	tun, err := p.open(ctx, rec, false)
+	tun, err := p.open(ctx, rec, mode)
 	if err != nil {
 		return nil, err
 	}
@@ -45,17 +51,31 @@ func (p *Peer) build(ctx context.Context) (*tunnel, error) {
 	return tun, nil
 }
 
-// open forwards rec's port. With check set it first asks the far end for its
-// pid and refuses on a mismatch, reporting [errNotThere] for every way the
-// remembered endpoint can fail to answer.
-func (p *Peer) open(ctx context.Context, rec localendpoint.Record, check bool) (*tunnel, error) {
+// openMode says how much of a record's word a new tunnel takes.
+type openMode int
+
+const (
+	// openTrusted takes a record the peer's own system has just vouched for.
+	openTrusted openMode = iota
+	// openRemembered asks whoami and reports every failure as [errNotThere], so
+	// that build falls back to the full check.
+	openRemembered
+	// openReverify asks whoami of a fresh record after a remembered one failed.
+	// An instance with no whoami route (an older build) is accepted as in
+	// openTrusted; any other failure is [localendpoint.ErrStale], with no
+	// fallback left.
+	openReverify
+)
+
+// open forwards rec's port and, as mode says, asks the far end for its pid.
+func (p *Peer) open(ctx context.Context, rec localendpoint.Record, mode openMode) (*tunnel, error) {
 	port, err := rec.Port()
 	if err != nil {
 		return nil, fmt.Errorf("reading %s's endpoint record: %w", p.name, err)
 	}
 	closer, err := p.forward(ctx, port)
 	if err != nil {
-		if check {
+		if mode == openRemembered {
 			return nil, fmt.Errorf("forwarding %s's port %d: %w: %w", p.name, port, errNotThere, err)
 		}
 		return nil, fmt.Errorf("forwarding %s's port %d: %w", p.name, port, err)
@@ -66,13 +86,19 @@ func (p *Peer) open(ctx context.Context, rec localendpoint.Record, check bool) (
 		return nil, err
 	}
 	tun := newTunnel(p.name, rec, closer, addr)
-	if check {
-		if err := tun.confirm(ctx); err != nil {
-			closeQuietly(tun)
-			return nil, err
-		}
+	if mode == openTrusted {
+		return tun, nil
 	}
-	return tun, nil
+	err = tun.confirm(ctx)
+	switch {
+	case err == nil, mode == openReverify && errors.Is(err, errNoWhoami):
+		return tun, nil
+	case mode == openReverify:
+		err = fmt.Errorf("%s's record names a live process that is not the one on port %d: %w: %w",
+			p.name, port, localendpoint.ErrStale, err)
+	}
+	closeQuietly(tun)
+	return nil, err
 }
 
 // forward opens the forward for the Peer's lifetime, but waits for it only as

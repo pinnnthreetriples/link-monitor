@@ -31,6 +31,11 @@ var errNotThere = errors.New("peerclip: the endpoint no longer answers as that i
 // connection; see [tunnel.dial].
 var errConnLost = errors.New("peerclip: the connection to the instance was lost")
 
+// errNoWhoami marks a peer whose instance has no whoami route: an older build.
+// Only a tunnel opened from a record the peer's own system has just vouched for
+// accepts it; anywhere else the pid has to be named.
+var errNoWhoami = errors.New("peerclip: the instance has no whoami route")
+
 // errBusy means another request holds the tunnel and the caller chose not to wait.
 var errBusy = errors.New("peerclip: the tunnel is carrying another request")
 
@@ -162,6 +167,9 @@ func checkWhoami(resp *http.Response, want int) error {
 	data, err := io.ReadAll(io.LimitReader(resp.Body, answerLimit))
 	if err != nil {
 		return fmt.Errorf("reading the answer: %w", err)
+	}
+	if resp.StatusCode == http.StatusNotFound {
+		return fmt.Errorf("answered %s: %w", resp.Status, errNoWhoami)
 	}
 	if resp.StatusCode != http.StatusOK || json.Unmarshal(data, &answer) != nil {
 		return fmt.Errorf("answered %s, which is not this program's whoami", resp.Status)

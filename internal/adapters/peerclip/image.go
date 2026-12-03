@@ -16,7 +16,7 @@ func (p *Peer) DeliverImage(ctx context.Context, image []byte) error {
 		return fmt.Errorf("validating image for %s: %w", p.name, err)
 	}
 	clipshare.Zero(decoded.Pix)
-	return p.withTunnel(ctx, false, func(actx context.Context, t *tunnel, _ bool) error {
+	return p.withTunnel(ctx, false, len(image), func(actx context.Context, t *tunnel, _ bool) error {
 		return p.postImage(actx, t, image)
 	})
 }

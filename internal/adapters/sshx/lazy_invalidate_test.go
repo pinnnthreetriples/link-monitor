@@ -1,6 +1,7 @@
 package sshx
 
 import (
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -77,5 +78,62 @@ func TestLazyInvalidateIsSafeAgainstConcurrentCalls(t *testing.T) {
 	wg.Wait()
 	if _, err := lazy.ServiceRunning(t.Context(), "sshd"); err != nil {
 		t.Fatalf("the client is unusable after concurrent Invalidates: %v", err)
+	}
+}
+
+// Ping answers from the session already held and never dials one.
+func TestLazyPingUsesTheCurrentSessionAndNeverDials(t *testing.T) {
+	assertNoLeaks(t)
+	lazy, server := newLazyAgainst(t, time.Millisecond)
+	server.setHandler(func(string) execResult {
+		return execResult{stdout: serviceSays(serviceStatusRunning)}
+	})
+
+	if err := lazy.Ping(t.Context()); !errors.Is(err, ErrNoSession) {
+		t.Fatalf("Ping before any session = %v, want ErrNoSession", err)
+	}
+	if got := server.dials(); got != 0 {
+		t.Fatalf("Ping dialled: the peer saw %d dials", got)
+	}
+
+	if _, err := lazy.ServiceRunning(t.Context(), "sshd"); err != nil {
+		t.Fatalf("first call: %v", err)
+	}
+	if err := lazy.Ping(t.Context()); err != nil {
+		t.Errorf("Ping on a live session = %v", err)
+	}
+	if got := server.dials(); got != 1 {
+		t.Errorf("the peer saw %d dials, want 1", got)
+	}
+
+	lazy.Invalidate()
+	if err := lazy.Ping(t.Context()); !errors.Is(err, ErrNoSession) {
+		t.Errorf("Ping after Invalidate = %v, want ErrNoSession", err)
+	}
+	if got := server.dials(); got != 1 {
+		t.Errorf("Ping after Invalidate dialled: %d dials", got)
+	}
+
+	if err := lazy.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if err := lazy.Ping(t.Context()); !errors.Is(err, ErrClosed) {
+		t.Errorf("Ping after Close = %v, want ErrClosed", err)
+	}
+}
+
+// A session whose transport was cut is reported as such, not as an answer.
+func TestLazyPingReportsADeadSession(t *testing.T) {
+	assertNoLeaks(t)
+	lazy, server := newLazyAgainst(t, time.Millisecond)
+	server.setHandler(func(string) execResult {
+		return execResult{stdout: serviceSays(serviceStatusRunning)}
+	})
+	if _, err := lazy.ServiceRunning(t.Context(), "sshd"); err != nil {
+		t.Fatalf("first call: %v", err)
+	}
+	killTransport(t, lazy, server)
+	if err := lazy.Ping(t.Context()); err == nil {
+		t.Error("Ping on a dead session = nil")
 	}
 }

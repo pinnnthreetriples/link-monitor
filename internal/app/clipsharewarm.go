@@ -83,14 +83,16 @@ func (c *Clip) warmOnce(ctx context.Context, w PeerWarmer) bool {
 	return false
 }
 
-// peerReady records a peer that answered a warm: both peer states clear, so
-// does a delivery failure (the one sentence a failed delivery leaves), and any
+// peerReady records a peer that answered a warm: «not running» clears (whoami
+// cannot see the peer's sharing switch, so «sharing off there» stays until an
+// item says otherwise), so does a delivery failure (the one sentence a failed
+// delivery leaves), and any
 // item waiting to be retried is due now rather than at the end of its backoff.
 func (c *Clip) peerReady() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	c.peerMissing, c.peerOff = false, false
+	c.peerMissing = false
 	if c.failure == msgClipSendFailed {
 		c.failure = ""
 	}

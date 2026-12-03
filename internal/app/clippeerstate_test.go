@@ -152,12 +152,17 @@ func TestASuccessfulWarmMakesAPendingRetryDueAtOnce(t *testing.T) {
 	if !clip.warmOnce(context.Background(), there) {
 		t.Fatal("warmOnce() = false for a warm that worked")
 	}
-	if st := clip.Status(); st.PeerOff || st.PeerMissing {
-		t.Errorf("Status() = %+v, want the peer states cleared by a warm", st)
+	// whoami cannot see the peer's sharing switch, so a warm leaves «off» alone;
+	// the retry it makes due is what finds out, and its success clears it.
+	if st := clip.Status(); !st.PeerOff || st.PeerMissing {
+		t.Errorf("Status() = %+v, want «off» kept until an item says otherwise", st)
 	}
 	clip.tick(context.Background()) // the clock has not moved
 	if got := there.received(); len(got) != 1 || got[0] != "ждёт пира" {
 		t.Fatalf("received %q, want the waiting item the moment the peer answered", got)
+	}
+	if st := clip.Status(); st.PeerOff || st.PeerMissing {
+		t.Errorf("Status() = %+v, want the peer states cleared by the delivery", st)
 	}
 }
 
@@ -213,8 +218,14 @@ func TestWarmOutcomesAreClassifiedLikeDeliveries(t *testing.T) {
 		t.Errorf("Status() = %+v, warming never adds a failed item", st)
 	}
 	there.failWarm(nil)
+	if !clip.warmOnce(ctx, there) || peerState(clip.Status()) != "off" {
+		t.Errorf("worked: state %q, want off kept: whoami cannot see the switch", peerState(clip.Status()))
+	}
+	there.failWarm(peerNotRunning())
+	clip.warmOnce(ctx, there)
+	there.failWarm(nil)
 	if !clip.warmOnce(ctx, there) || peerState(clip.Status()) != "clear" {
-		t.Errorf("worked: state %q, want clear", peerState(clip.Status()))
+		t.Errorf("worked after missing: state %q, want clear", peerState(clip.Status()))
 	}
 }
 

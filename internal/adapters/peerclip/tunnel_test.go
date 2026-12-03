@@ -245,6 +245,77 @@ func TestAHungReusedTunnelResetsTheSessionAndRebuilds(t *testing.T) {
 	}
 }
 
+// pingFwd is a forwarder whose session can be asked: err is what Ping answers.
+type pingFwd struct {
+	*seqForwarder
+	err   error
+	pings atomic.Int32
+}
+
+func (f *pingFwd) Ping(context.Context) error {
+	f.pings.Add(1)
+	return f.err
+}
+
+// When the reuse bound fires and the session answers its ping, the request is
+// slow and not hung: it finishes on the same tunnel, with no reset and no second
+// send.
+func TestASlowRequestOnALiveSessionIsLeftToFinish(t *testing.T) {
+	t.Parallel()
+
+	in := newLiveInbox(t)
+	in.onPost = func(n int32, _ http.ResponseWriter) bool {
+		if n == 2 {
+			time.Sleep(400 * time.Millisecond)
+		}
+		return true
+	}
+	fwd := &pingFwd{seqForwarder: &seqForwarder{tunnels: []*fakeTunnel{in.tunnel()}}}
+	shell := &fakeShell{stdout: liveAnswer(t, record(), liveProcess())}
+	peer := New(shell, fwd, peerName)
+	t.Cleanup(func() { _ = peer.Close() })
+	peer.reuse = 100 * time.Millisecond
+	deliver(t, peer)
+	deliver(t, peer)
+
+	if fwd.pings.Load() != 1 || fwd.invalid.Load() != 0 || fwd.forwards() != 1 || in.posts.Load() != 2 {
+		t.Errorf("pings = %d, resets = %d, forwards = %d, items = %d; want 1, 0, 1 and 2",
+			fwd.pings.Load(), fwd.invalid.Load(), fwd.forwards(), in.posts.Load())
+	}
+}
+
+// The same hang with a session that does not answer its ping is a half-open
+// session: reset once, rebuild, and the item arrives on the new tunnel.
+func TestAHungRequestOnADeadSessionIsResetAfterTheUnansweredPing(t *testing.T) {
+	t.Parallel()
+
+	first, second := newLiveInbox(t), newLiveInbox(t)
+	release := make(chan struct{})
+	// Registered after the inboxes, so it runs before they close.
+	t.Cleanup(func() { close(release) })
+	first.onPost = func(n int32, _ http.ResponseWriter) bool {
+		if n == 2 {
+			<-release
+		}
+		return true
+	}
+	fwd := &pingFwd{
+		seqForwarder: &seqForwarder{tunnels: []*fakeTunnel{first.tunnel(), second.tunnel()}},
+		err:          errors.New("no answer"),
+	}
+	shell := &fakeShell{stdout: liveAnswer(t, record(), liveProcess())}
+	peer := New(shell, fwd, peerName)
+	t.Cleanup(func() { _ = peer.Close() })
+	peer.reuse = 100 * time.Millisecond
+	deliver(t, peer)
+	deliver(t, peer)
+
+	if fwd.invalid.Load() != 1 || fwd.forwards() != 2 || second.posts.Load() != 1 {
+		t.Errorf("resets = %d, forwards = %d, items on the new tunnel = %d; want 1, 2 and 1",
+			fwd.invalid.Load(), fwd.forwards(), second.posts.Load())
+	}
+}
+
 // Whatever status the instance answers with, it answered: the item is not sent
 // again and the tunnel stays.
 func TestAnHTTPAnswerIsNeverRetried(t *testing.T) {
@@ -293,9 +364,10 @@ func TestWarmOpensATunnelAndProvesAnExistingOneWithoutOpeningAnother(t *testing.
 	if fwd.forwards() != 1 || len(shell.ran) != 1 {
 		t.Errorf("forwards = %d, record scripts = %d; want 1 and 1", fwd.forwards(), len(shell.ran))
 	}
-	// The second Warm found the tunnel and proved it; the first only opened it.
-	if in.whoamis.Load() != 1 {
-		t.Errorf("whoamis = %d, want 1: one proof of the existing tunnel", in.whoamis.Load())
+	// Each Warm proves the tunnel: the first pins the fresh tunnel's connection to
+	// the confirmed pid, the second proves the existing one is alive.
+	if in.whoamis.Load() != 2 {
+		t.Errorf("whoamis = %d, want 2: one proof per warm", in.whoamis.Load())
 	}
 	deliver(t, peer)
 	if in.conns.Load() != 1 {
