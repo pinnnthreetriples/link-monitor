@@ -31,6 +31,28 @@ func TestConfiguredStartupEnablesOnlyNewCopiesAndPreservesPause(t *testing.T) {
 	}
 }
 
+// Windows reports sequence zero for an empty clipboard nobody has touched since
+// sign-in or resume. That is a clipboard, not a missing one: sharing must start,
+// and the very first copy afterwards must travel.
+func TestStartupOnAnUntouchedClipboardSharesTheFirstCopy(t *testing.T) {
+	c, here, there := clipUnderTest(0)
+	c.cfg.EnableOnStart = true
+	here.mu.Lock()
+	here.seq = 0
+	here.mu.Unlock()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer func() { cancel(); c.Wait() }()
+	c.Start(ctx)
+	if !c.On() {
+		t.Fatal("an untouched clipboard kept sharing off")
+	}
+	here.copyText("first copy")
+	c.tick(ctx)
+	if got := there.received(); len(got) != 1 || got[0] != "first copy" {
+		t.Fatalf("delivered %q, want the first copy", got)
+	}
+}
+
 func TestConfiguredStartupHandlesMissingClipboard(t *testing.T) {
 	c, here, _ := clipUnderTest(0)
 	c.cfg.EnableOnStart = true

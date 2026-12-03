@@ -131,3 +131,78 @@ func TestSavedScreenshotRetriesAfterPeerRecovers(t *testing.T) {
 			len(there.images), c.Status().Counts)
 	}
 }
+
+// A saved screenshot meets the same classification as a copied item: a peer
+// whose sharing is off is a state, not a failed delivery, and the screenshot
+// goes through a second later once it is switched on.
+func TestSavedScreenshotRefusedByAPeerWithSharingOffIsAStateAndRetries(t *testing.T) {
+	now := time.Now()
+	here, there := newFakeClipboard(), &savedImageInbox{err: peerSharingOff()}
+	saved := newSavedShot(testImage(t), now.Add(-time.Second))
+	c := NewClip(ClipConfig{}, ClipDeps{
+		Here: here, There: there, Saved: saved, Now: func() time.Time { return now },
+	})
+	if err := c.TurnOn(); err != nil {
+		t.Fatal(err)
+	}
+	c.tick(context.Background())
+	st := c.Status()
+	if !st.PeerOff || st.PeerMissing || st.Err != "" || st.Counts.Failed != 0 || len(st.Events) != 0 {
+		t.Fatalf("Status() = %+v, want only PeerOff, no failure and no line", st)
+	}
+
+	there.err = nil
+	now = now.Add(clipRetryInitial)
+	c.tick(context.Background())
+	if st := c.Status(); len(there.images) != 1 || st.PeerOff || st.Counts.Sent != 1 {
+		t.Fatalf("images=%d Status()=%+v, want the screenshot sent and PeerOff cleared",
+			len(there.images), st)
+	}
+}
+
+func TestSavedScreenshotFailureAfterNotRunningLeavesNoStalePeerMissing(t *testing.T) {
+	now := time.Now()
+	here, there := newFakeClipboard(), &savedImageInbox{err: peerNotRunning()}
+	saved := newSavedShot(testImage(t), now.Add(-time.Second))
+	c := NewClip(ClipConfig{}, ClipDeps{
+		Here: here, There: there, Saved: saved, Now: func() time.Time { return now },
+	})
+	if err := c.TurnOn(); err != nil {
+		t.Fatal(err)
+	}
+	c.tick(context.Background())
+	if st := c.Status(); !st.PeerMissing || st.Counts.Failed != 0 {
+		t.Fatalf("Status() = %+v, want PeerMissing and no failure", st)
+	}
+
+	there.err = errBroken
+	now = now.Add(clipRetryInitial)
+	c.tick(context.Background())
+	st := c.Status()
+	if st.PeerMissing || st.PeerOff || st.Err != msgClipSendFailed || st.Counts.Failed != 1 {
+		t.Fatalf("Status() = %+v, want a plain failure with no stale peer state", st)
+	}
+}
+
+func TestAWarmBringsAWaitingSavedScreenshotForwardToNow(t *testing.T) {
+	now := time.Now()
+	here, there := newFakeClipboard(), &savedImageInbox{err: errBroken}
+	saved := newSavedShot(testImage(t), now.Add(-time.Second))
+	c := NewClip(ClipConfig{}, ClipDeps{
+		Here: here, There: there, Saved: saved, Now: func() time.Time { return now },
+	})
+	if err := c.TurnOn(); err != nil {
+		t.Fatal(err)
+	}
+	c.tick(context.Background())
+	there.err = nil
+	c.tick(context.Background())
+	if len(there.images) != 0 {
+		t.Fatal("retried inside the backoff")
+	}
+	c.peerReady()
+	c.tick(context.Background())
+	if len(there.images) != 1 {
+		t.Fatalf("images = %d, want the screenshot sent once the peer answered a warm", len(there.images))
+	}
+}

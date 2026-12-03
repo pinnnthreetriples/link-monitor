@@ -86,3 +86,12 @@ func TestLazyKeepsAnAnsweringSessionOpen(t *testing.T) {
 		t.Errorf("the peer saw %d dials, want 1: keepalives must not break a healthy session", got)
 	}
 }
+
+// A half-open session is declared dead after one interval plus one timeout, and
+// that sum is what a clipboard item waiting on the session has to survive.
+func TestKeepAliveDefaultsDetectADeadSessionWithinAboutTenSeconds(t *testing.T) {
+	t.Parallel()
+	if got := DefaultKeepAlive + keepAliveTimeout; got > 10*time.Second {
+		t.Errorf("a dead session takes up to %v to be noticed, want at most 10s", got)
+	}
+}

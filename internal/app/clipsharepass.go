@@ -2,10 +2,12 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/pinnnthreetriples/link-monitor/internal/adapters/localendpoint"
+	"github.com/pinnnthreetriples/link-monitor/internal/adapters/peerclip"
 	"github.com/pinnnthreetriples/link-monitor/internal/core/clipshare"
 )
 
@@ -160,14 +162,24 @@ func (c *Clip) deliver(ctx context.Context, got item) {
 	case ctx.Err() != nil:
 		// The program is shutting down. Whatever this item was, there is
 		// nothing worth putting on a window that is about to disappear.
-	case localendpoint.NotRunning(err):
-		// A normal state, not a fault: the feature needs the program running
-		// on both machines, and the window says exactly that.
-		c.peerGone()
-		c.scheduleRetry(got.seq)
 	default:
-		c.failed(msgClipSendFailed, got.snap.Bytes)
+		c.peerError(err, got.snap.Bytes)
 		c.scheduleRetry(got.seq)
+	}
+}
+
+// peerError sorts one failed delivery into exactly one peer state. The peer
+// not running and the peer's sharing being off are normal states the window
+// words itself — the feature needs the program running and switched on on both
+// machines — and anything else is a failure, counted and said.
+func (c *Clip) peerError(err error, size int) {
+	switch {
+	case localendpoint.NotRunning(err):
+		c.peerGone()
+	case errors.Is(err, peerclip.ErrPeerOff):
+		c.peerRefused()
+	default:
+		c.failed(msgClipSendFailed, size)
 	}
 }
 
@@ -266,7 +278,7 @@ func (c *Clip) recordSent(mark clipshare.Print, size int, clearClipboardRetry bo
 		c.retryPending, c.retryDelay = false, 0
 	}
 	c.counts.Sent++
-	c.failure, c.peerMissing = "", false
+	c.failure, c.peerMissing, c.peerOff = "", false, false
 	c.record(ClipSent, size)
 }
 
@@ -319,7 +331,7 @@ func (c *Clip) failed(message string, size int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	c.failure = message
+	c.failure, c.peerMissing, c.peerOff = message, false, false
 	c.counts.Failed++
 	c.record(ClipFailed, size)
 }
@@ -330,7 +342,16 @@ func (c *Clip) peerGone() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	c.peerMissing, c.failure = true, ""
+	c.peerMissing, c.peerOff, c.failure = true, false, ""
+}
+
+// peerRefused records that the peer's instance answered and its sharing is
+// off. Like peerGone it is a state: no failure, no count and no event.
+func (c *Clip) peerRefused() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.peerMissing, c.peerOff, c.failure = false, true, ""
 }
 
 // record appends one line to the window's list, oldest dropped first. The

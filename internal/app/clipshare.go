@@ -14,16 +14,19 @@ const (
 	//
 	// It is short because a shared clipboard that arrives a second late is one
 	// people stop trusting, and it costs almost nothing: reading the sequence
-	// number opens nothing, locks nobody out and touches no content. The
-	// clipboard itself is read only when that number has moved.
-	DefaultClipPoll = 400 * time.Millisecond
+	// number is one trivial system call that opens nothing, locks nobody out
+	// and touches no content. The clipboard itself is read only when that
+	// number has moved. A poll can be late only while a delivery is in flight,
+	// because the loop waits for it; DefaultClipTimeout bounds that.
+	DefaultClipPoll = 150 * time.Millisecond
 
-	// DefaultClipTimeout bounds one delivery to the peer — two SSH round trips
-	// and one POST through a forwarded port. A timed-out item is retried while
-	// it still occupies the clipboard; a newer copy takes precedence.
-	DefaultClipTimeout = 30 * time.Second
-	clipRetryInitial   = 2 * time.Second
-	clipRetryMaximum   = 30 * time.Second
+	// DefaultClipTimeout bounds one delivery to the peer — a warm tunnel and one
+	// POST through it, or a cold start with its SSH round trips on top. A
+	// timed-out item is retried while it still occupies the clipboard; a newer
+	// copy takes precedence.
+	DefaultClipTimeout = 10 * time.Second
+	clipRetryInitial   = 1 * time.Second
+	clipRetryMaximum   = 10 * time.Second
 
 	// clipEventsKept is how many recent items the window is told about. The
 	// list carries what happened and how big it was, never what it was, and a
@@ -59,6 +62,13 @@ type Clipboard interface {
 	Look(maxBytes int) (clipshare.Snapshot, error)
 	// Put replaces the clipboard's contents with text.
 	Put(text []byte) error
+}
+
+// PeerWarmer is what a PeerInbox may also offer: getting a live tunnel to the
+// peer's instance ready before anything needs to be sent. *peerclip.Peer
+// implements it. Warm's errors classify like Deliver's.
+type PeerWarmer interface {
+	Warm(ctx context.Context) error
 }
 
 // PeerInbox is the program's own instance on the other machine.
@@ -141,15 +151,22 @@ type ClipStatus struct {
 	// a peer to share it with. False is the whole feature missing, not off.
 	Available bool
 	// On says sharing is active; the user enables it from the window or tray.
-	On       bool
+	On bool
+	// Starting says startup activation is still waiting for a usable clipboard,
+	// so Err belongs on screen even though On is false: that is a fault, not a pause.
+	Starting bool
 	PeerName string
 	MaxBytes int
 	// PeerMissing says the last attempt found no instance running on the peer.
 	// It is a normal state and not a failure: the feature needs the program on
 	// both machines.
 	PeerMissing bool
-	Counts      ClipCounts
-	Events      []ClipEvent
+	// PeerOff says the peer's instance is running and answered, but its own
+	// sharing is switched off. Also a state and not a failure, and never true
+	// together with PeerMissing: exactly one peer state holds at a time.
+	PeerOff bool
+	Counts  ClipCounts
+	Events  []ClipEvent
 	// Err is one Russian sentence when something actually went wrong.
 	Err string
 }
@@ -189,6 +206,8 @@ type Clip struct {
 	events                []ClipEvent
 	failure               string
 	peerMissing           bool
+	peerOff               bool
+	warmNow               chan struct{}
 }
 
 // NewClip prepares the shared clipboard. It reads nothing and sends nothing
@@ -209,7 +228,7 @@ func NewClip(cfg ClipConfig, d ClipDeps) *Clip {
 	if cfg.PeerName == "" && d.There != nil {
 		cfg.PeerName = d.There.Name()
 	}
-	return &Clip{cfg: cfg, deps: d}
+	return &Clip{cfg: cfg, deps: d, warmNow: make(chan struct{}, 1)}
 }
 
 // Available reports whether there is a clipboard to share and somebody to
@@ -252,6 +271,7 @@ func (c *Clip) TurnOn() error {
 	c.retryPending, c.retryDelay = false, 0
 	c.failure = ""
 	c.baselineScreenshots()
+	c.nudgeWarm()
 	return nil
 }
 
@@ -283,9 +303,11 @@ func (c *Clip) Status() ClipStatus {
 	return ClipStatus{
 		Available:   c.deps.Here != nil && c.deps.There != nil,
 		On:          c.on,
+		Starting:    c.autoPending,
 		PeerName:    c.cfg.PeerName,
 		MaxBytes:    c.cfg.MaxBytes,
 		PeerMissing: c.peerMissing,
+		PeerOff:     c.peerOff,
 		Counts:      c.counts,
 		Events:      append([]ClipEvent(nil), c.events...),
 		Err:         c.failure,
@@ -313,6 +335,10 @@ func (c *Clip) Start(ctx context.Context) {
 
 	c.wg.Add(1)
 	go c.loop(ctx)
+	if w, ok := c.deps.There.(PeerWarmer); ok {
+		c.wg.Add(1)
+		go c.warmLoop(ctx, w)
+	}
 }
 
 // enableAtStartup retries a transient clipboard failure until activation works.
@@ -337,9 +363,10 @@ func (c *Clip) enableAtStartup() {
 	c.baseline, c.haveBaseline = seq, true
 	c.failure = ""
 	c.baselineScreenshots()
+	c.nudgeWarm()
 	c.mu.Unlock()
 }
 
-// Wait blocks until the watching goroutine has finished, so a test can prove
+// Wait blocks until the watching and warming goroutines have finished, so a test can prove
 // nothing is left running.
 func (c *Clip) Wait() { c.wg.Wait() }

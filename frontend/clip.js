@@ -165,7 +165,7 @@
   function messageTone(data) {
     if (!data.available || !data.on) { return 'off'; }
     if (data.failed) { return 'err'; }
-    if (data.peerMissing) { return 'warn'; }
+    if (data.peerMissing || data.peerOff) { return 'warn'; }
     return 'ok';
   }
 

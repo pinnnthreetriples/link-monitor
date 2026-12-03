@@ -162,7 +162,7 @@ func TestEveryOtherRouteKeepsItsAgreedShape(t *testing.T) {
 		{
 			http.MethodGet, "/api/clip", "",
 			[]string{
-				"available", "on", "peer", "maxSize", "peerMissing", "failed",
+				"available", "on", "peer", "maxSize", "peerMissing", "peerOff", "failed",
 				"counts", "events", "message", "note",
 			},
 		},

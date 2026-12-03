@@ -198,9 +198,10 @@ func TestDeliverReachesThePeersInstanceThroughTheForwardedPort(t *testing.T) {
 	}
 }
 
-// Nothing of ours is left running: the forward is opened for one item and
-// closed again, whatever the outcome.
-func TestTheForwardIsClosedAfterEveryItem(t *testing.T) {
+// The forward is opened once and kept across items, whatever the outcome of
+// each: a refusal is an answer, not a broken tunnel. Close is what ends it, so
+// nothing of ours is left running afterwards.
+func TestTheForwardStaysOpenBetweenItemsUntilClose(t *testing.T) {
 	t.Parallel()
 
 	in := newInbox(t)
@@ -216,8 +217,14 @@ func TestTheForwardIsClosedAfterEveryItem(t *testing.T) {
 	if err := peer.Deliver(context.Background(), []byte(theItem)); err == nil {
 		t.Fatal("Deliver() = nil after the instance refused the item")
 	}
-	if fwd.opened < 2 || tunnel.closed != fwd.opened {
-		t.Errorf("the forward was opened %d times and closed %d", fwd.opened, tunnel.closed)
+	if fwd.opened != 1 || tunnel.closed != 0 {
+		t.Errorf("the forward was opened %d times and closed %d, want 1 and 0", fwd.opened, tunnel.closed)
+	}
+	if err := peer.Close(); err != nil {
+		t.Fatalf("Close() = %v", err)
+	}
+	if tunnel.closed != 1 {
+		t.Errorf("the forward was closed %d times after Close, want 1", tunnel.closed)
 	}
 }
 

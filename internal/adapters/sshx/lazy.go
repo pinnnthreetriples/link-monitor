@@ -157,6 +157,72 @@ func (l *Lazy) Close() error {
 	return nil
 }
 
+// Invalidate drops the current session, if any, so that the next call dials a
+// fresh one. It is for a caller that has reason to think the connection is
+// half-open - a request over it timed out while the keepalive has not yet
+// declared it dead - and does not want to wait for that verdict.
+//
+// Everything riding on the dropped session stops with it, including forwards
+// opened over it; callers that hold one must open it again, exactly as after a
+// transport death. It is not a close: Lazy keeps reconnecting afterwards. A dial
+// in progress is left alone and its result becomes the current session.
+func (l *Lazy) Invalidate() {
+	l.mu.Lock()
+	sess := l.sess
+	l.sess = nil
+	l.mu.Unlock()
+
+	if sess != nil {
+		// Closed outside mu, which is never held across I/O. The error would
+		// only say the transport was already half gone, which is why we are here.
+		_ = sess.client.Close()
+	}
+}
+
+// ErrNoSession is what Ping answers when Lazy holds no live session.
+var ErrNoSession = errors.New("sshx: there is no live ssh session to ping")
+
+// Ping asks the far end of the current session whether it is still there, with
+// the same request the keepalive sends, and waits for ctx at most. It never
+// dials: a caller that wants to know whether the session it has been using
+// still works must not be answered by a brand-new one. No session, a dead one,
+// or no answer in time is an error.
+//
+// A request that goes unanswered keeps one goroutine until the session closes,
+// which a caller that gives up on the session does with Invalidate.
+func (l *Lazy) Ping(ctx context.Context) error {
+	l.mu.Lock()
+	sess, closed := l.sess, l.closed
+	l.mu.Unlock()
+
+	if closed {
+		return ErrClosed
+	}
+	if sess == nil || !alive(sess) {
+		return ErrNoSession
+	}
+	answered := make(chan error, 1)
+	go func() { answered <- sendKeepAlive(sess.client) }()
+	select {
+	case err := <-answered:
+		return err
+	case <-sess.dead:
+		return fmt.Errorf("pinging %s: the session died: %w", l.cfg.hostPort(), ErrNoSession)
+	case <-ctx.Done():
+		return fmt.Errorf("pinging %s: %w", l.cfg.hostPort(), ctx.Err())
+	}
+}
+
+// sendKeepAlive sends the keepalive request and reports whether the transport
+// carried it. The far end's answer - even "unknown request" - proves it is
+// there; only the error, which means the transport is gone, matters.
+func sendKeepAlive(client *Client) error {
+	if _, _, err := client.conn.SendRequest(keepAliveRequest, true, nil); err != nil {
+		return fmt.Errorf("sending the keepalive: %w", err)
+	}
+	return nil
+}
+
 // withSession runs fn against a live session, dialing first if there is none.
 //
 // If fn fails and the transport turns out to be gone, the session is dropped,
@@ -307,10 +373,7 @@ func newSession(client *Client) *session {
 		close(sess.dead)
 	}()
 	go keepAlive(sess.dead, client.cfg.KeepAlive, keepAliveTimeout, func() error {
-		// The far end's answer — even "unknown request" — proves it is there;
-		// only the error, which means the transport is gone, matters.
-		_, _, err := client.conn.SendRequest(keepAliveRequest, true, nil)
-		return err //nolint:wrapcheck // only nil-or-not is read, by keepAlive
+		return sendKeepAlive(client)
 	}, func() {
 		// Closing a connection that has stopped answering is the point; the
 		// error would only say it was already half gone.

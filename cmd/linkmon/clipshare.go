@@ -13,6 +13,10 @@ import (
 	"github.com/pinnnthreetriples/link-monitor/internal/core/clipshare"
 )
 
+// The shared clipboard finds out whether the peer can be warmed by a type
+// assertion, so a Peer that stopped implementing it would silently stop warming.
+var _ app.PeerWarmer = (*peerclip.Peer)(nil)
+
 // The shared clipboard's own flags, registered here so that this feature's
 // wiring is one file — flag.Var in an init runs before flag.Parse, which
 // parseOptions calls. Every description is Russian, like the rest of them.
