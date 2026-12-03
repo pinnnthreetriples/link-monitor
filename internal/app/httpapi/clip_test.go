@@ -533,3 +533,57 @@ func TestNothingServedAboutTheClipboardCarriesTheContent(t *testing.T) {
 		t.Errorf("GET /api/clip carries the content: %s", body)
 	}
 }
+
+// The peer's own sharing being off is a state with its own sentence and flag:
+// not a fault, and not the program being absent.
+func TestThePeersSharingBeingOffHasItsOwnMessageAndFlag(t *testing.T) {
+	t.Parallel()
+
+	st := clipOn()
+	st.PeerOff = true
+	h, _ := clipHandler(st)
+
+	var got clipResponse
+	body := do(t, h, http.MethodGet, "/api/clip", "").Body
+	if err := json.Unmarshal(body.Bytes(), &got); err != nil {
+		t.Fatalf("decoding %s: %v", body.String(), err)
+	}
+	if !got.PeerOff || got.PeerMissing || got.Failed {
+		t.Errorf("peerOff/peerMissing/failed = %v/%v/%v, want true/false/false",
+			got.PeerOff, got.PeerMissing, got.Failed)
+	}
+	if got.Message != fmt.Sprintf(msgClipPeerOffFmt, "win-sttm11d02rd") {
+		t.Errorf("message = %q, want the peer-sharing-off sentence", got.Message)
+	}
+	if !strings.Contains(body.String(), `"peerOff":true`) {
+		t.Errorf("body = %s, want peerOff:true on the wire", body.String())
+	}
+}
+
+// Off here is the answer to every other question, and a missing program is the
+// answer to the peer's switch: neither is overtaken by the peer-off sentence.
+func TestThePeerOffSentenceYieldsToOffHereAndToAMissingPeer(t *testing.T) {
+	t.Parallel()
+
+	missing := clipOn()
+	missing.PeerMissing, missing.PeerOff = true, true
+	h, _ := clipHandler(missing)
+	var got clipResponse
+	if err := json.Unmarshal(do(t, h, http.MethodGet, "/api/clip", "").Body.Bytes(), &got); err != nil {
+		t.Fatalf("decoding: %v", err)
+	}
+	if got.PeerOff || got.Message != fmt.Sprintf(msgClipPeerMissingFmt, "win-sttm11d02rd") {
+		t.Errorf("peerOff/message = %v/%q, want the missing-peer sentence to win", got.PeerOff, got.Message)
+	}
+
+	paused := clipOn()
+	paused.On, paused.PeerOff = false, true
+	h, _ = clipHandler(paused)
+	got = clipResponse{}
+	if err := json.Unmarshal(do(t, h, http.MethodGet, "/api/clip", "").Body.Bytes(), &got); err != nil {
+		t.Fatalf("decoding: %v", err)
+	}
+	if got.PeerOff || got.Message != msgClipOff {
+		t.Errorf("peerOff/message = %v/%q, want off-here to win while paused", got.PeerOff, got.Message)
+	}
+}

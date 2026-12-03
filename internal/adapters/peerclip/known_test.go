@@ -39,6 +39,7 @@ func TestAPidMismatchRereadsTheRecordBeforeSending(t *testing.T) {
 				t.Fatalf("Deliver() = %v", err)
 			}
 			in.pid = pid
+			in.server.CloseClientConnections()
 			if err := peer.Deliver(context.Background(), []byte(theItem)); err != nil {
 				t.Fatalf("Deliver() = %v", err)
 			}
@@ -68,12 +69,13 @@ func TestARefusalAfterThePidMatchedIsNotRetried(t *testing.T) {
 	if in.posts != 2 || len(shell.ran) != 1 {
 		t.Errorf("posts = %d, scripts = %d; want 2 and 1", in.posts, len(shell.ran))
 	}
-	// The refusal also drops the remembered record, so the next item checks again.
+	// A refusal is an answer, not a broken tunnel: the tunnel stays up and the
+	// next item rides it without reading the record again.
 	in.status, in.answer = http.StatusOK, `{"ok":true,"message":"Принято."}`
 	if err := peer.Deliver(context.Background(), []byte(theItem)); err != nil {
 		t.Fatalf("Deliver() = %v", err)
 	}
-	if len(shell.ran) != 2 {
-		t.Errorf("the record script ran %d times, want 2", len(shell.ran))
+	if len(shell.ran) != 1 {
+		t.Errorf("the record script ran %d times, want 1", len(shell.ran))
 	}
 }

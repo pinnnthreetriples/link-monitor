@@ -30,8 +30,30 @@
 //  3. Forward that port over the same SSH session, with sshx's LocalForward,
 //     and POST the item to the instance through the tunnel.
 //
-// No second mechanism, no listening socket on the peer, and nothing of ours
-// left running: the forward is opened for one item and closed after it.
+// # What stays open between items
+//
+// The tunnel, once open, is kept: opening one costs several round trips on a
+// link where a round trip is a quarter of a second, and a clipboard item has to
+// feel instant. The Peer holds one forward, bound to a context of its own and
+// not to any item's, and one HTTP connection over it, so a warm item is a
+// single request and its answer. [Peer.Warm] proves the tunnel is still alive
+// between items, and [Peer.Close] ends it; nothing else of ours is left
+// running on either machine.
+//
+// A kept tunnel is not trusted blindly:
+//
+//   - Its pid was confirmed when it was opened, and it has one connection and
+//     never a second: a lost connection means the tunnel is rebuilt and the pid
+//     asked again, so a restarted instance whose port went to an unrelated
+//     program gets no item.
+//   - A transport failure on a tunnel that was already open tears it down,
+//     rebuilds it — the remembered record first, the full check on the peer
+//     only if that fails — and sends the item once more. The retry can deliver
+//     an item twice, which the receiver tolerates; an HTTP answer of any status
+//     is never retried.
+//   - An attempt over an existing tunnel gets a few seconds of its own, so a
+//     half-open session cannot use up the item's whole budget; when one times
+//     out the session is reset too, if the forwarder can.
 //
 // # What is never here
 //
@@ -50,6 +72,7 @@ import (
 	"net"
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/pinnnthreetriples/link-monitor/internal/adapters/localendpoint"
 	"github.com/pinnnthreetriples/link-monitor/internal/core/clipshare"
@@ -81,34 +104,47 @@ type Forwarder interface {
 	LocalForward(ctx context.Context, localPort int, remoteHost string, remotePort int) (io.Closer, error)
 }
 
-// Peer is the instance on the other machine, not yet contacted.
+// Peer is the instance on the other machine. It opens its tunnel when the first
+// item or [Peer.Warm] needs it and keeps it until something fails or
+// [Peer.Close].
 type Peer struct {
 	shell Shell
 	fwd   Forwarder
 	name  string
-	// client has no timeout of its own: every call takes a context, and the
-	// loop that calls Deliver bounds it. Redirects are refused because the
-	// address came out of a record on the peer's disk, which is validated as
-	// loopback before it is used — a redirect would be a way around that.
-	client *http.Client
 
-	// mu guards known: the last record confirmed by [Peer.Record], kept so
-	// that an item does not pay for a PowerShell start on the peer every time.
-	mu    sync.Mutex
-	known *localendpoint.Record
+	// base is the context every forward is opened with: the tunnel lives as long
+	// as the Peer, not as long as the item that happened to open it. Close
+	// cancels it.
+	base   context.Context
+	cancel context.CancelFunc
+
+	// reuse is reuseTimeout; a field so that a test need not wait out seconds.
+	reuse time.Duration
+
+	// gate lets one caller at a time build a tunnel; see acquire.
+	gate chan struct{}
+
+	// mu guards everything below and is never held across I/O.
+	mu sync.Mutex
+	// known is the last record confirmed by [Peer.Record], kept so that
+	// rebuilding a tunnel does not pay for a PowerShell start on the peer.
+	known  *localendpoint.Record
+	tun    *tunnel
+	closed bool
 }
 
 // New describes the peer's instance. name is what the UI calls that machine.
+// Nothing is contacted until the first item or [Peer.Warm].
 func New(shell Shell, fwd Forwarder, name string) *Peer {
+	base, cancel := context.WithCancel(context.Background())
 	return &Peer{
-		shell: shell,
-		fwd:   fwd,
-		name:  name,
-		client: &http.Client{
-			CheckRedirect: func(*http.Request, []*http.Request) error {
-				return errors.New("peerclip: refusing to follow a redirect away from the tunnel")
-			},
-		},
+		shell:  shell,
+		fwd:    fwd,
+		name:   name,
+		base:   base,
+		cancel: cancel,
+		gate:   make(chan struct{}, 1),
+		reuse:  reuseTimeout,
 	}
 }
 
@@ -124,7 +160,47 @@ func (p *Peer) Name() string { return p.name }
 // the program has to be running on both machines, and that is a normal state
 // rather than a fault.
 func (p *Peer) Deliver(ctx context.Context, text []byte) error {
-	return p.via(ctx, func(addr string) error { return p.post(ctx, addr, text) })
+	return p.withTunnel(ctx, false, func(actx context.Context, t *tunnel, _ bool) error {
+		return p.post(actx, t, text)
+	})
+}
+
+// Warm makes sure a tunnel is open and alive, so that the next item does not pay
+// for opening one. A tunnel that exists is proven with one whoami through it; if
+// that fails the tunnel is rebuilt, exactly as a failed item would rebuild it.
+// Errors are classified as Deliver's are: a peer with no instance running
+// answers [localendpoint.NotRunning].
+func (p *Peer) Warm(ctx context.Context) error {
+	err := p.withTunnel(ctx, true, func(actx context.Context, t *tunnel, reused bool) error {
+		if !reused {
+			return nil // just opened, and the pid was checked while opening it
+		}
+		return t.confirm(actx)
+	})
+	if errors.Is(err, errBusy) {
+		return nil // a request is on the tunnel right now, which is proof enough
+	}
+	return err
+}
+
+// Close ends the tunnel and every connection over it, and stops the Peer opening
+// another: later calls answer [ErrClosed]. Closing twice is not an error.
+func (p *Peer) Close() error {
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return nil
+	}
+	p.closed = true
+	tun := p.tun
+	p.tun = nil
+	p.mu.Unlock()
+
+	p.cancel()
+	if tun == nil {
+		return nil
+	}
+	return tun.Close()
 }
 
 // tunnelAddr is the loopback address the forward is listening on, which is
@@ -142,23 +218,23 @@ func tunnelAddr(tunnel io.Closer) (string, error) {
 }
 
 // post sends one item through the tunnel to the peer's instance.
-func (p *Peer) post(ctx context.Context, addr string, text []byte) error {
+func (p *Peer) post(ctx context.Context, t *tunnel, text []byte) error {
 	body, err := encodeItem(text)
 	if err != nil {
 		return err
 	}
 	defer clipshare.Zero(body)
 
-	url := "http://" + addr + "/" + receivePath
+	url := "http://" + t.addr + "/" + receivePath
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("building the request to %s: %w", p.name, err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err := p.client.Do(req)
+	resp, err := t.client.Do(req)
 	if err != nil {
-		return fmt.Errorf("handing the item to %s's instance: %w", p.name, err)
+		return fmt.Errorf("handing the item to %s's instance: %w: %w", p.name, errTransport, err)
 	}
 	defer func() {
 		// The body is read to answerLimit below; closing it loses nothing.
@@ -190,7 +266,7 @@ func (p *Peer) readAnswer(resp *http.Response) error {
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, answerLimit))
 	if err != nil {
-		return fmt.Errorf("reading %s's answer: %w", p.name, err)
+		return fmt.Errorf("reading %s's answer: %w: %w", p.name, errTransport, err)
 	}
 	if err := json.Unmarshal(data, &answer); err != nil {
 		return fmt.Errorf("%s answered %s, which is not this program's API: %w",

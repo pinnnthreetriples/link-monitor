@@ -60,6 +60,10 @@ type clipResponse struct {
 	// a normal state and not a fault, which is why it is its own field rather
 	// than a failure.
 	PeerMissing bool `json:"peerMissing"`
+	// PeerOff says the program is running on the other machine but its shared
+	// clipboard is switched off. Also a state, not a fault, and never true
+	// together with PeerMissing.
+	PeerOff bool `json:"peerOff"`
 	// Failed says something actually went wrong, so the window can colour the
 	// message without reading the Russian in it.
 	Failed  bool           `json:"failed"`
@@ -197,6 +201,7 @@ func toClip(st app.ClipStatus) clipResponse {
 		Peer:        st.PeerName,
 		MaxSize:     humanSize(int64(st.MaxBytes)),
 		PeerMissing: st.On && st.PeerMissing,
+		PeerOff:     st.On && st.PeerOff && !st.PeerMissing,
 		Failed:      (st.On || st.Starting) && st.Err != "",
 		Counts: ClipCountsDTO{
 			Sent:     st.Counts.Sent,
@@ -270,8 +275,9 @@ func clipEventLabel(kind app.ClipEventKind) string {
 // The order is what the user needs to hear first. Off comes before everything,
 // because off is the answer to every other question. The peer's program not
 // running comes next, because until it is running nothing can arrive and
-// nothing can leave, and that is not a fault anybody should be hunting for. A
-// real failure comes after those, and the tally last.
+// nothing can leave, and that is not a fault anybody should be hunting for. The
+// peer's own sharing being off is the same kind of answer, one step later: the
+// program is there and the switch over there is not. A real failure comes after those, and the tally last.
 func clipMessage(st app.ClipStatus) string {
 	switch {
 	case !st.On && st.Starting && st.Err != "":
@@ -280,6 +286,8 @@ func clipMessage(st app.ClipStatus) string {
 		return msgClipOff
 	case st.PeerMissing:
 		return fmt.Sprintf(msgClipPeerMissingFmt, st.PeerName)
+	case st.PeerOff:
+		return fmt.Sprintf(msgClipPeerOffFmt, st.PeerName)
 	case st.Err != "":
 		return st.Err
 	case st.Counts.Sent == 0 && st.Counts.Received == 0:

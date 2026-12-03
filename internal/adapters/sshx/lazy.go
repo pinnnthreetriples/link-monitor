@@ -157,6 +157,28 @@ func (l *Lazy) Close() error {
 	return nil
 }
 
+// Invalidate drops the current session, if any, so that the next call dials a
+// fresh one. It is for a caller that has reason to think the connection is
+// half-open - a request over it timed out while the keepalive has not yet
+// declared it dead - and does not want to wait for that verdict.
+//
+// Everything riding on the dropped session stops with it, including forwards
+// opened over it; callers that hold one must open it again, exactly as after a
+// transport death. It is not a close: Lazy keeps reconnecting afterwards. A dial
+// in progress is left alone and its result becomes the current session.
+func (l *Lazy) Invalidate() {
+	l.mu.Lock()
+	sess := l.sess
+	l.sess = nil
+	l.mu.Unlock()
+
+	if sess != nil {
+		// Closed outside mu, which is never held across I/O. The error would
+		// only say the transport was already half gone, which is why we are here.
+		_ = sess.client.Close()
+	}
+}
+
 // withSession runs fn against a live session, dialing first if there is none.
 //
 // If fn fails and the transport turns out to be gone, the session is dropped,

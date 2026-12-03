@@ -131,7 +131,9 @@ func (c *Clip) deliverSavedScreenshot(ctx context.Context, shot clipshare.SavedS
 		return
 	}
 	if err := peer.DeliverImage(sendCtx, png); err != nil {
-		c.failed(msgClipSendFailed, len(png))
+		if ctx.Err() == nil {
+			c.peerError(err, len(png))
+		}
 		c.retryScreenshot()
 		return
 	}

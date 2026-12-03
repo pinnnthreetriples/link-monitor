@@ -16,20 +16,22 @@ func (p *Peer) DeliverImage(ctx context.Context, image []byte) error {
 		return fmt.Errorf("validating image for %s: %w", p.name, err)
 	}
 	clipshare.Zero(decoded.Pix)
-	return p.via(ctx, func(addr string) error { return p.postImage(ctx, addr, image) })
+	return p.withTunnel(ctx, false, func(actx context.Context, t *tunnel, _ bool) error {
+		return p.postImage(actx, t, image)
+	})
 }
 
 // postImage sends the PNG through the tunnel to the peer's instance.
-func (p *Peer) postImage(ctx context.Context, addr string, image []byte) error {
+func (p *Peer) postImage(ctx context.Context, t *tunnel, image []byte) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
-		"http://"+addr+"/api/clip/image", bytes.NewReader(image))
+		"http://"+t.addr+"/api/clip/image", bytes.NewReader(image))
 	if err != nil {
 		return fmt.Errorf("building image request to %s: %w", p.name, err)
 	}
 	req.Header.Set("Content-Type", "image/png")
-	resp, err := p.client.Do(req)
+	resp, err := t.client.Do(req)
 	if err != nil {
-		return fmt.Errorf("handing image to %s's instance: %w", p.name, err)
+		return fmt.Errorf("handing image to %s's instance: %w: %w", p.name, errTransport, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	return p.readAnswer(resp)

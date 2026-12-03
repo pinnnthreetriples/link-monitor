@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/pinnnthreetriples/link-monitor/internal/adapters/localendpoint"
+	"github.com/pinnnthreetriples/link-monitor/internal/adapters/peerclip"
 	"github.com/pinnnthreetriples/link-monitor/internal/core/clipshare"
 )
 
@@ -222,3 +223,80 @@ func clipUnderTest(maxBytes int) (*Clip, *fakeClipboard, *fakeInbox) {
 
 // errBroken is a failure with nothing interesting in it.
 var errBroken = errors.New("broken")
+
+// warmInbox is a fakeInbox whose instance can also be warmed. It is a separate
+// type so that every test built on fakeInbox keeps running without a warming
+// goroutine.
+type warmInbox struct {
+	*fakeInbox
+
+	wmu     sync.Mutex
+	warmErr error
+	calls   int
+	// whileOff counts the warms that began while sharing was off, which is
+	// never allowed.
+	whileOff int
+	clip     *Clip
+	// hold keeps Warm running until its context ends, like a tunnel that
+	// never comes up.
+	hold bool
+	// called receives one value per Warm, without blocking Warm.
+	called chan struct{}
+}
+
+func newWarmInbox() *warmInbox {
+	return &warmInbox{fakeInbox: newFakeInbox(), called: make(chan struct{}, 16)}
+}
+
+func (w *warmInbox) Warm(ctx context.Context) error {
+	w.wmu.Lock()
+	w.calls++
+	err, hold, clip := w.warmErr, w.hold, w.clip
+	if clip != nil && !clip.On() {
+		w.whileOff++
+	}
+	w.wmu.Unlock()
+
+	select {
+	case w.called <- struct{}{}:
+	default:
+	}
+	if hold {
+		<-ctx.Done()
+		return fmt.Errorf("warming: %w", ctx.Err())
+	}
+	return err
+}
+
+func (w *warmInbox) warmCalls() (calls, whileOff int) {
+	w.wmu.Lock()
+	defer w.wmu.Unlock()
+
+	return w.calls, w.whileOff
+}
+
+func (w *warmInbox) failWarm(err error) {
+	w.wmu.Lock()
+	defer w.wmu.Unlock()
+
+	w.warmErr = err
+}
+
+// peerSharingOff is what peerclip reports when the peer's instance answered
+// 503 because its own sharing is switched off.
+func peerSharingOff() error {
+	return fmt.Errorf("peer refused the item: 503: %w", peerclip.ErrPeerOff)
+}
+
+// warmClipUnderTest builds a shared clipboard over a warmable peer and a clock
+// the test moves by hand.
+func warmClipUnderTest(poll time.Duration) (*Clip, *fakeClipboard, *warmInbox, *time.Time) {
+	here := newFakeClipboard()
+	there := newWarmInbox()
+	at := time.Date(2026, 9, 8, 21, 0, 0, 0, time.UTC)
+	clip := NewClip(ClipConfig{Poll: poll}, ClipDeps{
+		Here: here, There: there, Now: func() time.Time { return at },
+	})
+	there.clip = clip
+	return clip, here, there, &at
+}

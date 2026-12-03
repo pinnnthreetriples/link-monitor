@@ -3,12 +3,14 @@ package sshx
 import "time"
 
 // DefaultKeepAlive is how often a held session is asked whether the far end is
-// still there, when Config.KeepAlive is unset.
-const DefaultKeepAlive = 15 * time.Second
+// still there, when Config.KeepAlive is unset. Together with keepAliveTimeout it
+// bounds how long a half-open session can look alive: about ten seconds, which
+// is what a clipboard item that waits on one can be made to afford.
+const DefaultKeepAlive = 5 * time.Second
 
 // keepAliveTimeout is how long one keepalive may go unanswered before the
 // session is declared dead.
-const keepAliveTimeout = 10 * time.Second
+const keepAliveTimeout = 5 * time.Second
 
 // keepAliveRequest is the global request OpenSSH itself sends for the purpose.
 // Any SSH server answers it, with "unknown request" if nothing else.
