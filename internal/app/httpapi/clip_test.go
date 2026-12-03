@@ -132,6 +132,16 @@ func TestClipStatusSaysWhichOfTheThreeStatesItIsIn(t *testing.T) {
 			wantMessage: msgClipOff,
 		},
 		{
+			// Startup has not managed to switch it on: that is a fault, and
+			// calling it "off" hid it on the laptop for hours.
+			name: "still starting and failing says why, not that it is off",
+			deps: Deps{Clip: &fakeClip{status: app.ClipStatus{
+				Available: true, Starting: true, Err: msgClipNoClipboard,
+			}}},
+			wantAvail:   true,
+			wantMessage: msgClipNoClipboard,
+		},
+		{
 			name:        "on, with nothing having travelled yet",
 			deps:        Deps{Clip: &fakeClip{status: app.ClipStatus{Available: true, On: true}}},
 			wantAvail:   true,

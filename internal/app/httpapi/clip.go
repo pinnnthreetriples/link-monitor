@@ -197,7 +197,7 @@ func toClip(st app.ClipStatus) clipResponse {
 		Peer:        st.PeerName,
 		MaxSize:     humanSize(int64(st.MaxBytes)),
 		PeerMissing: st.On && st.PeerMissing,
-		Failed:      st.On && st.Err != "",
+		Failed:      (st.On || st.Starting) && st.Err != "",
 		Counts: ClipCountsDTO{
 			Sent:     st.Counts.Sent,
 			Received: st.Counts.Received,
@@ -274,6 +274,8 @@ func clipEventLabel(kind app.ClipEventKind) string {
 // real failure comes after those, and the tally last.
 func clipMessage(st app.ClipStatus) string {
 	switch {
+	case !st.On && st.Starting && st.Err != "":
+		return st.Err
 	case !st.On:
 		return msgClipOff
 	case st.PeerMissing:

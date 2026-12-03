@@ -196,8 +196,17 @@ func (p *Peer) readAnswer(resp *http.Response) error {
 		return fmt.Errorf("%s answered %s, which is not this program's API: %w",
 			p.name, resp.Status, err)
 	}
+	if resp.StatusCode == http.StatusServiceUnavailable {
+		return fmt.Errorf("%s refused the item: %s: %s: %w", p.name, resp.Status, answer.Message, ErrPeerOff)
+	}
 	if resp.StatusCode != http.StatusOK || !answer.OK {
 		return fmt.Errorf("%s refused the item: %s: %s", p.name, resp.Status, answer.Message)
 	}
 	return nil
 }
+
+// ErrPeerOff means the peer's instance is running and reachable but its shared
+// clipboard is paused or cannot reach its own clipboard, which it answers with
+// 503. It is neither "not running" nor a transport fault, and the sender says
+// so instead of reporting the program missing.
+var ErrPeerOff = errors.New("peerclip: the peer's shared clipboard is off")

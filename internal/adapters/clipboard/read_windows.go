@@ -16,14 +16,23 @@ import (
 // the clipboard's contents change. Reading it opens nothing and locks nobody
 // out, which is why the loop above polls this and never the contents.
 //
-// Windows returns zero when the caller has no access to the clipboard at all,
-// and this reports that as an error rather than as "nothing has changed": a
-// silent zero would make the loop believe the clipboard was frozen forever.
+// Zero is an ordinary value, not a failure. Windows documents zero as the answer
+// for a caller without clipboard access, but it is also what an untouched, empty
+// clipboard reports after sign-in or resume — measured on the laptop on
+// 2026-12-04: zero, no formats, OpenClipboard succeeding, and twelve the moment
+// anything was copied. Treating it as an error kept sharing switched off on
+// that machine until the user happened to copy something, refusing every item
+// the peer sent meanwhile. A caller that truly has no access is still caught:
+// Look and Put open the clipboard and fail.
 func (c *Clipboard) Sequence() (uint32, error) {
-	n, err := call(procGetClipboardSequenceNumber)
-	if n == 0 {
-		return 0, fmt.Errorf("reading the clipboard sequence number: %w", err)
-	}
+	// GetClipboardSequenceNumber cannot fail in a way its return value does not
+	// already say, and its last-error is whatever the previous call left there.
+	n, _ := call(procGetClipboardSequenceNumber)
+	return sequenceOf(n)
+}
+
+// sequenceOf narrows the raw DWORD to uint32. Zero passes through unchanged.
+func sequenceOf(n uintptr) (uint32, error) {
 	if n > math.MaxUint32 {
 		return 0, fmt.Errorf("the clipboard sequence number %d does not fit a DWORD", n)
 	}

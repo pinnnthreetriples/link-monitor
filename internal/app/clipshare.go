@@ -141,7 +141,10 @@ type ClipStatus struct {
 	// a peer to share it with. False is the whole feature missing, not off.
 	Available bool
 	// On says sharing is active; the user enables it from the window or tray.
-	On       bool
+	On bool
+	// Starting says startup activation is still waiting for a usable clipboard,
+	// so Err belongs on screen even though On is false: that is a fault, not a pause.
+	Starting bool
 	PeerName string
 	MaxBytes int
 	// PeerMissing says the last attempt found no instance running on the peer.
@@ -283,6 +286,7 @@ func (c *Clip) Status() ClipStatus {
 	return ClipStatus{
 		Available:   c.deps.Here != nil && c.deps.There != nil,
 		On:          c.on,
+		Starting:    c.autoPending,
 		PeerName:    c.cfg.PeerName,
 		MaxBytes:    c.cfg.MaxBytes,
 		PeerMissing: c.peerMissing,
