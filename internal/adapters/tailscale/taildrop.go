@@ -55,6 +55,10 @@ func (c *Client) SendFile(ctx context.Context, path string, peer string) error {
 // ReceiveFiles drains the Taildrop inbox into targetDir and returns the paths
 // written, in the order they were taken. A file that fails midway stops the
 // drain: the paths already written are returned alongside the error.
+//
+// An entry whose name safeBase refuses is the exception: it is left in the
+// inbox and the drain goes on, so one badly named file cannot hold back every
+// file queued behind it. The refusal is still returned once the rest is in.
 func (c *Client) ReceiveFiles(ctx context.Context, targetDir string) ([]string, error) {
 	waiting, err := c.daemon.WaitingFiles(ctx)
 	if err != nil {
@@ -68,6 +72,7 @@ func (c *Client) ReceiveFiles(ctx context.Context, targetDir string) ([]string, 
 	}
 
 	written := make([]string, 0, len(waiting))
+	var refused error
 	for _, wf := range waiting {
 		if err := ctx.Err(); err != nil {
 			return written, fmt.Errorf("taildrop receive: %w", err)
@@ -76,11 +81,14 @@ func (c *Client) ReceiveFiles(ctx context.Context, targetDir string) ([]string, 
 		if path != "" {
 			written = append(written, path)
 		}
-		if err != nil {
-			return written, err
+		switch {
+		case errors.Is(err, errUnsafeName):
+			refused = errors.Join(refused, err)
+		case err != nil:
+			return written, errors.Join(refused, err)
 		}
 	}
-	return written, nil
+	return written, refused
 }
 
 // receiveOne writes a single waiting file and clears it from the inbox. It may

@@ -84,3 +84,19 @@ func TestAFileThatCannotBeMarkedIsStillKeptAndTheFailureIsLoggedWithoutItsConten
 		t.Errorf("log = %q, must not carry the file's contents", logged.String())
 	}
 }
+
+// A refused name stays in the inbox but does not block the files behind it.
+func TestARefusedInboxEntryDoesNotHoldBackTheFilesBehindIt(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	d := &fakeDaemon{waiting: []apitype.WaitingFile{{Name: "‏bad.txt"}, {Name: "good.txt"}}}
+
+	got, err := newTestClient(d, &fakeRunner{}).ReceiveFiles(context.Background(), dir)
+	if !errors.Is(err, errUnsafeName) {
+		t.Fatalf("ReceiveFiles error = %v, want errUnsafeName reported", err)
+	}
+	if len(got) != 1 || filepath.Base(got[0]) != "good.txt" {
+		t.Fatalf("ReceiveFiles = %v, want only good.txt written", got)
+	}
+}
