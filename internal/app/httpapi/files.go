@@ -1,9 +1,12 @@
 package httpapi
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"path/filepath"
+	"strings"
+	"time"
 )
 
 // sendRequest is the body of POST /api/files/send.
@@ -31,6 +34,10 @@ func (s *server) handleFilesSend(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, okMessage{Message: msgNeedPath})
 		return
 	}
+	if CheckSendPath(req.Path) != nil {
+		writeJSON(w, http.StatusBadRequest, okMessage{Message: msgBadPath})
+		return
+	}
 	peer := req.Peer
 	if peer == "" {
 		peer = s.deps.DefaultPeer
@@ -43,12 +50,43 @@ func (s *server) handleFilesSend(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusServiceUnavailable, okMessage{Message: msgSendFailed})
 		return
 	}
+	if !s.knownPeer(r.Context(), peer) {
+		writeJSON(w, http.StatusBadRequest, okMessage{Message: msgUnknownPeer})
+		return
+	}
 
 	if err := s.deps.Files.Send(r.Context(), req.Path, peer); err != nil {
 		writeJSON(w, http.StatusBadGateway, okMessage{Message: msgSendFailed})
 		return
 	}
 	writeJSON(w, http.StatusOK, okMessage{OK: true, Message: msgSendOK})
+}
+
+// peerLookupTimeout bounds the tailnet listing a send waits for when the peer is
+// not the configured one.
+const peerLookupTimeout = 10 * time.Second
+
+// knownPeer reports whether a file may be sent to peer: the configured peer
+// always, anything else only if the tailnet lists it by name or address. When
+// the service that lists the tailnet is not wired, there is nothing to check
+// against and the request stands on the token alone.
+func (s *server) knownPeer(ctx context.Context, peer string) bool {
+	if peer == s.deps.DefaultPeer || s.deps.Peers == nil {
+		return true
+	}
+	ctx, cancel := context.WithTimeout(ctx, peerLookupTimeout)
+	defer cancel()
+
+	peers, err := s.deps.Peers.List(ctx)
+	if err != nil {
+		return false
+	}
+	for _, p := range peers {
+		if strings.EqualFold(p.Name, peer) || p.Addr == peer {
+			return true
+		}
+	}
+	return false
 }
 
 // receiveResponse is the body of POST /api/files/receive. Files are base names,

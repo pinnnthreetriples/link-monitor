@@ -15,6 +15,10 @@ import (
 // filesystem: fakeFiles keys its map by it.
 const recordPath = `C:\Users\pnj\AppData\Local\LinkMonitor\endpoint.json`
 
+// testToken is a token of the shape the wiring generates: 43 base64url
+// characters. It is a fixture, not a secret.
+const testToken = "dGVzdC10b2tlbi1mb3ItbG9jYWxlbmRwb2ludC10ZXN0cw"
+
 // thePID is the process id the fake instance runs under.
 const thePID = 4242
 
@@ -110,7 +114,7 @@ func TestPublishThenFindRoundTripsTheRecord(t *testing.T) {
 
 	d, files, _ := liveDeps()
 
-	remove, err := publish(d, recordPath, thePID, "http://127.0.0.1:52341/")
+	remove, err := publish(d, recordPath, thePID, "http://127.0.0.1:52341/", testToken)
 	if err != nil {
 		t.Fatalf("publish() = %v, want a record", err)
 	}
@@ -127,22 +131,23 @@ func TestPublishThenFindRoundTripsTheRecord(t *testing.T) {
 	}
 	want := Record{
 		Version: Version, BaseURL: "http://127.0.0.1:52341/",
-		PID: thePID, Exe: theExe, StartedAt: theStart,
+		PID: thePID, Exe: theExe, StartedAt: theStart, Token: testToken,
 	}
 	if rec.Version != want.Version || rec.BaseURL != want.BaseURL || rec.PID != want.PID ||
-		rec.Exe != want.Exe || !rec.StartedAt.Equal(want.StartedAt) {
+		rec.Exe != want.Exe || !rec.StartedAt.Equal(want.StartedAt) || rec.Token != want.Token {
 		t.Errorf("find() = %+v, want %+v", rec, want)
 	}
 }
 
-// TestThePublishedFileIsReadableJSONAndHoldsNothingSecret is the standing check
-// on the package comment's promise: a person can open the file, and there is
-// nothing in it that would matter if they did.
-func TestThePublishedFileIsReadableJSONAndHoldsNothingSecret(t *testing.T) {
+// TestThePublishedFileIsReadableJSONAndHoldsOnlyTheSignpostAndTheToken is the
+// standing check on the package comment's promise: a person can open the file,
+// and the only secret in it is the API token, which is why the file is
+// protected. Key material and the like still never belong here.
+func TestThePublishedFileIsReadableJSONAndHoldsOnlyTheSignpostAndTheToken(t *testing.T) {
 	t.Parallel()
 
 	d, files, _ := liveDeps()
-	if _, err := publish(d, recordPath, thePID, "http://127.0.0.1:52341/"); err != nil {
+	if _, err := publish(d, recordPath, thePID, "http://127.0.0.1:52341/", testToken); err != nil {
 		t.Fatalf("publish() = %v, want a record", err)
 	}
 
@@ -155,7 +160,9 @@ func TestThePublishedFileIsReadableJSONAndHoldsNothingSecret(t *testing.T) {
 	if err := json.Unmarshal([]byte(raw), &fields); err != nil {
 		t.Fatalf("the record is not JSON: %v\n%s", err, raw)
 	}
-	want := map[string]bool{"version": true, "baseURL": true, "pid": true, "exe": true, "startedAt": true}
+	want := map[string]bool{
+		"version": true, "baseURL": true, "pid": true, "exe": true, "startedAt": true, "token": true,
+	}
 	for name := range fields {
 		if !want[name] {
 			t.Errorf("the record carries an unexpected field %q; only a signpost belongs here", name)
@@ -166,7 +173,7 @@ func TestThePublishedFileIsReadableJSONAndHoldsNothingSecret(t *testing.T) {
 			t.Errorf("the record is missing %q", name)
 		}
 	}
-	for _, forbidden := range []string{"token", "secret", "key", "password"} {
+	for _, forbidden := range []string{"secret", "key", "password"} {
 		if strings.Contains(strings.ToLower(raw), forbidden) {
 			t.Errorf("the record mentions %q; this file is a signpost, not a keyring:\n%s", forbidden, raw)
 		}
@@ -210,7 +217,7 @@ func TestFindRefusesEveryRecordThatIsNotALiveInstance(t *testing.T) {
 		{
 			name: "the file was truncated mid-write",
 			arrange: func(f *fakeFiles, _ *fakeProcess) {
-				f.data[recordPath] = []byte(`{"version":1,"baseURL":"http`)
+				f.data[recordPath] = []byte(`{"version":2,"baseURL":"http`)
 			},
 			wantErr: ErrStale,
 		},
@@ -219,7 +226,7 @@ func TestFindRefusesEveryRecordThatIsNotALiveInstance(t *testing.T) {
 			arrange: func(f *fakeFiles, _ *fakeProcess) {
 				f.data[recordPath] = mustJSON(t, Record{
 					Version: Version + 1, BaseURL: "http://127.0.0.1:52341/",
-					PID: thePID, Exe: theExe, StartedAt: theStart,
+					PID: thePID, Exe: theExe, StartedAt: theStart, Token: testToken,
 				})
 			},
 			wantErr: ErrStale,
@@ -229,7 +236,7 @@ func TestFindRefusesEveryRecordThatIsNotALiveInstance(t *testing.T) {
 			arrange: func(f *fakeFiles, _ *fakeProcess) {
 				f.data[recordPath] = mustJSON(t, Record{
 					Version: Version, BaseURL: "http://198.51.100.7:8080/",
-					PID: thePID, Exe: theExe, StartedAt: theStart,
+					PID: thePID, Exe: theExe, StartedAt: theStart, Token: testToken,
 				})
 			},
 			wantErr: ErrStale,
@@ -239,7 +246,7 @@ func TestFindRefusesEveryRecordThatIsNotALiveInstance(t *testing.T) {
 			t.Parallel()
 
 			d, files, proc := liveDeps()
-			if _, err := publish(d, recordPath, thePID, "http://127.0.0.1:52341/"); err != nil {
+			if _, err := publish(d, recordPath, thePID, "http://127.0.0.1:52341/", testToken); err != nil {
 				t.Fatalf("publish() = %v, want a record", err)
 			}
 			tc.arrange(files, proc)
@@ -280,7 +287,7 @@ func TestRemoveTakesTheRecordBackAndIsIdempotent(t *testing.T) {
 	t.Parallel()
 
 	d, files, _ := liveDeps()
-	remove, err := publish(d, recordPath, thePID, "http://127.0.0.1:52341/")
+	remove, err := publish(d, recordPath, thePID, "http://127.0.0.1:52341/", testToken)
 	if err != nil {
 		t.Fatalf("publish() = %v, want a record", err)
 	}
@@ -302,7 +309,7 @@ func TestRemoveReportsTheSameFailureEveryTime(t *testing.T) {
 	t.Parallel()
 
 	d, files, _ := liveDeps()
-	remove, err := publish(d, recordPath, thePID, "http://127.0.0.1:52341/")
+	remove, err := publish(d, recordPath, thePID, "http://127.0.0.1:52341/", testToken)
 	if err != nil {
 		t.Fatalf("publish() = %v, want a record", err)
 	}
@@ -322,7 +329,7 @@ func TestPublishRefusesWhatAReaderWouldRefuse(t *testing.T) {
 
 	d, files, _ := liveDeps()
 
-	if _, err := publish(d, recordPath, thePID, "http://100.127.188.87:8080/"); err == nil {
+	if _, err := publish(d, recordPath, thePID, "http://100.127.188.87:8080/", testToken); err == nil {
 		t.Fatal("publish() accepted an address off this machine")
 	}
 	if len(files.data) != 0 {
@@ -336,7 +343,7 @@ func TestPublishFailsWhenTheOperatingSystemWillNotDescribeThisProcess(t *testing
 	d, files, proc := liveDeps()
 	proc.kill(thePID)
 
-	if _, err := publish(d, recordPath, thePID, "http://127.0.0.1:52341/"); err == nil {
+	if _, err := publish(d, recordPath, thePID, "http://127.0.0.1:52341/", testToken); err == nil {
 		t.Fatal("publish() wrote a record it could not have confirmed")
 	}
 	if len(files.data) != 0 {
@@ -350,7 +357,7 @@ func TestPublishReportsAFailedWrite(t *testing.T) {
 	d, files, _ := liveDeps()
 	files.writeErr = errors.New("the disk is full")
 
-	if _, err := publish(d, recordPath, thePID, "http://127.0.0.1:52341/"); err == nil {
+	if _, err := publish(d, recordPath, thePID, "http://127.0.0.1:52341/", testToken); err == nil {
 		t.Fatal("publish() = nil, want the write failure")
 	}
 }

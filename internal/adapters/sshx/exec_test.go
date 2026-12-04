@@ -266,3 +266,42 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 		time.Sleep(5 * time.Millisecond)
 	}
 }
+
+func TestCappedWriterRefusesWhatPassesTheLimit(t *testing.T) {
+	t.Parallel()
+	called := 0
+	w := &cappedWriter{limit: 4, onOverflow: func() { called++ }}
+
+	if n, err := w.Write([]byte("abcd")); n != 4 || err != nil {
+		t.Fatalf("Write up to the limit = (%d, %v)", n, err)
+	}
+	if _, err := w.Write([]byte("e")); !errors.Is(err, errOutputTooLarge) {
+		t.Fatalf("Write past the limit error = %v, want errOutputTooLarge", err)
+	}
+	if _, err := w.Write(nil); !errors.Is(err, errOutputTooLarge) {
+		t.Errorf("a refused writer accepted a later write: %v", err)
+	}
+	if called != 1 {
+		t.Errorf("onOverflow ran %d times, want once", called)
+	}
+	if got := w.buf.String(); got != "abcd" {
+		t.Errorf("collected %q, want the bytes accepted before the limit", got)
+	}
+}
+
+func TestRunFailsWhenAStreamPassesTheSizeLimit(t *testing.T) {
+	t.Parallel()
+	client, server := newTestClient(t)
+	server.setHandler(func(string) execResult {
+		return execResult{stdout: strings.Repeat("x", maxOutputBytes+1)}
+	})
+
+	stdout, stderr, code, err := client.Run(t.Context(), "flood")
+	if !errors.Is(err, errOutputTooLarge) {
+		t.Fatalf("Run error = %v, want errOutputTooLarge", err)
+	}
+	if stdout != "" || stderr != "" || code != ExitUnknown {
+		t.Errorf("Run = (%d bytes, %d bytes, %d), want nothing and ExitUnknown",
+			len(stdout), len(stderr), code)
+	}
+}

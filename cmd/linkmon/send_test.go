@@ -285,11 +285,12 @@ func TestHandOffPostsTheFileToTheRunningInstance(t *testing.T) {
 		Peer string `json:"peer"`
 	}
 	var got request
-	var gotPath, gotType string
+	var gotPath, gotType, gotToken string
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotPath = r.URL.Path
 		gotType = r.Header.Get("Content-Type")
+		gotToken = r.Header.Get("X-LinkMonitor-Token")
 		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
 			t.Errorf("decoding the request: %v", err)
 		}
@@ -301,11 +302,14 @@ func TestHandOffPostsTheFileToTheRunningInstance(t *testing.T) {
 	t.Cleanup(server.Close)
 
 	const file = `C:\Мои файлы\счёт & акт (копия).pdf`
-	rec := localendpoint.Record{BaseURL: server.URL + "/"}
+	rec := localendpoint.Record{BaseURL: server.URL + "/", Token: "record-token"}
 
 	handled, err := handOff(t.Context(), rec, "win-sttm11d02rd", file)
 	if !handled || err != nil {
 		t.Fatalf("handOff() = (%t, %v), want (true, nil)", handled, err)
+	}
+	if gotToken != "record-token" {
+		t.Errorf("X-LinkMonitor-Token = %q, want the record's token", gotToken)
 	}
 	if gotPath != "/api/files/send" {
 		t.Errorf("posted to %q, want /api/files/send", gotPath)

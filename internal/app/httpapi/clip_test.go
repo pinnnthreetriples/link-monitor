@@ -99,7 +99,7 @@ func clipOn() app.ClipStatus {
 // clipHandler is one handler with a shared clipboard in the given state.
 func clipHandler(st app.ClipStatus) (http.Handler, *fakeClip) {
 	clip := &fakeClip{status: st}
-	return New(Deps{Clip: clip}), clip
+	return newAPI(Deps{Clip: clip}), clip
 }
 
 func TestClipStatusSaysWhichOfTheThreeStatesItIsIn(t *testing.T) {
@@ -153,7 +153,7 @@ func TestClipStatusSaysWhichOfTheThreeStatesItIsIn(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			rec := do(t, New(tc.deps), http.MethodGet, "/api/clip", "")
+			rec := do(t, newAPI(tc.deps), http.MethodGet, "/api/clip", "")
 			if rec.Code != http.StatusOK {
 				t.Fatalf("GET /api/clip = %d, want 200", rec.Code)
 			}
@@ -333,7 +333,7 @@ func TestSwitchingOnAndOff(t *testing.T) {
 func TestTurningItOffAlwaysSucceeds(t *testing.T) {
 	t.Parallel()
 
-	rec := do(t, New(Deps{}), http.MethodPost, "/api/clip/off", "")
+	rec := do(t, newAPI(Deps{}), http.MethodPost, "/api/clip/off", "")
 	if rec.Code != http.StatusOK {
 		t.Errorf("POST /api/clip/off with no clipboard = %d, want 200", rec.Code)
 	}
@@ -350,7 +350,7 @@ func TestSwitchingOnFailsWhenThereIsNoClipboard(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			rec := do(t, New(deps), http.MethodPost, "/api/clip/on", "")
+			rec := do(t, newAPI(deps), http.MethodPost, "/api/clip/on", "")
 			if rec.Code != http.StatusServiceUnavailable {
 				t.Fatalf("POST /api/clip/on = %d, want 503", rec.Code)
 			}
@@ -430,7 +430,7 @@ func TestTheReceivingEndpointRefusesWhatItShould(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			rec := do(t, New(tc.deps), http.MethodPost, "/api/clip/receive", tc.body)
+			rec := do(t, newAPI(tc.deps), http.MethodPost, "/api/clip/receive", tc.body)
 			if rec.Code != tc.want {
 				t.Fatalf("POST /api/clip/receive = %d, want %d: %s", rec.Code, tc.want, rec.Body.String())
 			}

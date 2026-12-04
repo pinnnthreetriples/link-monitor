@@ -65,8 +65,11 @@ func TestParseAcceptsAPublishedRecordAndRefusesAnythingElse(t *testing.T) {
 	}{
 		{"not JSON at all", "this is not json"},
 		{"JSON that is not a record", `{"version":1}`},
-		{"a record naming somebody else's address", `{"version":1,"baseURL":` +
-			`"http://10.0.0.5:8080/","pid":42,"exe":"x","startedAt":"2026-09-08T18:10:00Z"}`},
+		{"a record naming somebody else's address", `{"version":2,"baseURL":` +
+			`"http://10.0.0.5:8080/","pid":42,"exe":"x","startedAt":"2026-09-08T18:10:00Z",` +
+			`"token":"` + testToken + `"}`},
+		{"a record from before the token existed", `{"version":1,"baseURL":` +
+			`"http://127.0.0.1:52341/","pid":42,"exe":"x","startedAt":"2026-09-08T18:10:00Z"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

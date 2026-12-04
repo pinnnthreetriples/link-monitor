@@ -28,6 +28,26 @@ const posixRename = "posix-rename@openssh.com"
 // user is told.
 var ErrNoAtomicRename = errors.New("syncfs: the peer's sftp server has no posix-rename extension")
 
+// MaxScanDepth is how many folders deep a scan of the peer's tree goes before
+// it gives up, and MaxScanEntries is how many directory entries it will take
+// in total. The peer's listing is data the peer chose: a tree nested without
+// end, or one with millions of entries, is not a folder somebody is sharing,
+// and walking it to the bottom would spend the pass — and this machine's
+// memory — on whatever the peer cared to invent. Real shared folders sit far
+// below both numbers.
+const (
+	MaxScanDepth   = 32
+	MaxScanEntries = 100_000
+)
+
+var (
+	// ErrScanTooDeep means the peer's tree nests deeper than [MaxScanDepth].
+	ErrScanTooDeep = errors.New("syncfs: the peer's folder tree is nested too deep")
+	// ErrScanTooLarge means the peer's tree lists more than [MaxScanEntries]
+	// entries.
+	ErrScanTooLarge = errors.New("syncfs: the peer's folder tree holds too many entries")
+)
+
 // Dialer hands out SFTP clients over the SSH connection this program already
 // keeps open. *sshx.Lazy implements it, and it is the only way this package
 // reaches the peer: nothing here dials, listens or shells out.
@@ -71,7 +91,10 @@ func (p *Peer) Open(ctx context.Context) (*RemoteTree, io.Closer, error) {
 		return nil, nil, fmt.Errorf("%s on %s is not a folder", p.root, p.name)
 	}
 	_, atomic := client.HasExtension(posixRename)
-	return &RemoteTree{client: client, root: p.root, name: p.name, atomic: atomic}, client, nil
+	return &RemoteTree{
+		client: client, root: p.root, name: p.name, atomic: atomic,
+		maxDepth: MaxScanDepth, maxEntries: MaxScanEntries,
+	}, client, nil
 }
 
 // RemoteTree is the peer's side of the shared folder, over one SFTP session.
@@ -82,6 +105,10 @@ type RemoteTree struct {
 	// atomic says whether the peer can replace a file with a rename. When it
 	// cannot, an overwrite is refused rather than turned into a remove.
 	atomic bool
+	// maxDepth and maxEntries bound a scan; Open sets them to the constants
+	// above, and a test sets them smaller rather than building a huge tree.
+	maxDepth   int
+	maxEntries int
 }
 
 // Name is what the UI calls this side.
@@ -96,11 +123,16 @@ func (t *RemoteTree) Root() string { return t.root }
 // refuses costs no round trips at all, which over a tailnet is the difference
 // that matters. Symbolic links are not followed and not listed: a link is a
 // way out of the folder the user chose.
+//
+// The walk is bounded by [MaxScanDepth] and [MaxScanEntries], and a folder is
+// queued only if its own name passes foldersync.SafeRel — a name the peer
+// chose may be "..", which path.Join would quietly turn into the parent.
 func (t *RemoteTree) Scan(ctx context.Context, keep func(rel string) bool) ([]foldersync.Entry, error) {
 	var out []foldersync.Entry
 	// Breadth first, with an explicit queue: recursion over a remote tree of
 	// unknown depth is a stack this program does not control.
-	queue := []string{""}
+	queue := []scanDir{{}}
+	seen := 0
 	for len(queue) > 0 {
 		if err := ctx.Err(); err != nil {
 			return nil, fmt.Errorf("listing %s: %w", t.name, err)
@@ -108,7 +140,7 @@ func (t *RemoteTree) Scan(ctx context.Context, keep func(rel string) bool) ([]fo
 		dir := queue[0]
 		queue = queue[1:]
 
-		entries, err := t.client.ReadDir(t.join(dir))
+		entries, err := t.client.ReadDir(t.join(dir.rel))
 		if err != nil {
 			// A folder deeper in the tree that went away while we walked is
 			// somebody working in the folder, and the next pass will see
@@ -117,19 +149,32 @@ func (t *RemoteTree) Scan(ctx context.Context, keep func(rel string) bool) ([]fo
 			// a shared folder should be is exactly what a drive that failed to
 			// mount looks like, and acting on one is how a sync loses a whole
 			// tree.
-			if dir != "" && vanished(err) {
+			if dir.rel != "" && vanished(err) {
 				continue
 			}
-			return nil, fmt.Errorf("listing %s on %s: %w", t.join(dir), t.name, err)
+			return nil, fmt.Errorf("listing %s on %s: %w", t.join(dir.rel), t.name, err)
+		}
+		if seen += len(entries); seen > t.maxEntries {
+			return nil, fmt.Errorf("listing %s: more than %d entries: %w",
+				t.name, t.maxEntries, ErrScanTooLarge)
 		}
 		for _, e := range entries {
-			rel := path.Join(dir, e.Name())
+			rel := path.Join(dir.rel, e.Name())
 			if !keep(rel) {
 				continue
 			}
 			switch {
 			case e.IsDir():
-				queue = append(queue, rel)
+				// A folder the name rule refuses is left unread, the way an
+				// unsafe file is left uncopied.
+				if _, err := foldersync.SafeRel(rel); err != nil {
+					continue
+				}
+				if dir.depth+1 > t.maxDepth {
+					return nil, fmt.Errorf("listing %s: %s is more than %d folders deep: %w",
+						t.name, rel, t.maxDepth, ErrScanTooDeep)
+				}
+				queue = append(queue, scanDir{rel: rel, depth: dir.depth + 1})
 			case e.Mode().IsRegular():
 				out = append(out, foldersync.Entry{
 					Path: rel, Size: e.Size(), MTime: e.ModTime(),
@@ -138,6 +183,12 @@ func (t *RemoteTree) Scan(ctx context.Context, keep func(rel string) bool) ([]fo
 		}
 	}
 	return out, nil
+}
+
+// scanDir is a folder waiting to be listed, and how far below the root it is.
+type scanDir struct {
+	rel   string
+	depth int
 }
 
 // Stat reports one file's length and stamp without reading it.

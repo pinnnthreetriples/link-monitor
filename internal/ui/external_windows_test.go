@@ -4,7 +4,6 @@ package ui
 
 import (
 	"slices"
-	"strings"
 	"testing"
 )
 
@@ -26,7 +25,7 @@ func TestExternalOpenerAcceptsOrdinaryWebAddresses(t *testing.T) {
 		if r.runs != 1 {
 			t.Errorf("Open(%q) ran %d commands, want 1", raw, r.runs)
 		}
-		if !strings.EqualFold(r.name, "rundll32.exe") {
+		if !isSystem32Program(r.name, "rundll32.exe") {
 			t.Errorf("Open(%q) ran %q, want rundll32.exe", raw, r.name)
 		}
 		// One argument, no shell in the way: an ampersand in a query must not

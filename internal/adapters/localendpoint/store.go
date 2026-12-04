@@ -9,11 +9,11 @@ import (
 )
 
 // dirMode and fileMode are the modes the record and its directory are created
-// with. On Windows the protection that actually applies is the ACL inherited
-// from %LOCALAPPDATA% — this user, SYSTEM and Administrators — because Windows
-// does not derive a DACL from a Unix mode. The modes are still spelled out so
-// that the file is not world-readable if this package is ever built or pointed
-// somewhere else, and so the intent is written down where the code is.
+// with. Windows does not derive a DACL from a Unix mode, so there the record is
+// protected by an explicit DACL given at creation (see createTemp in
+// store_windows.go) and the directory keeps whatever %LOCALAPPDATA% gave it. The
+// modes are still spelled out so that the file is not world-readable on any
+// other platform, and so the intent is written down where the code is.
 const (
 	dirMode  fs.FileMode = 0o700
 	fileMode fs.FileMode = 0o600
@@ -50,10 +50,12 @@ func (osFiles) mkdirAll(dir string) error {
 // writeFile writes the record to a temporary file beside its destination and
 // renames it into place, so that a reader arriving mid-write sees either the
 // old record or the new one and never half of either. Both files are in the
-// same directory, which is what makes the rename atomic.
+// same directory, which is what makes the rename atomic. The temporary file is
+// created already protected, so the token is never readable by anybody else,
+// not even for the instant before the rename.
 func (osFiles) writeFile(path string, data []byte) error {
 	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, filepath.Base(path)+".*.tmp")
+	tmp, err := createTemp(dir, filepath.Base(path)+".*.tmp")
 	if err != nil {
 		return fmt.Errorf("creating a temporary file in %s: %w", dir, err)
 	}
@@ -103,6 +105,10 @@ func removeFile(name string) error {
 // joined with two constants — or, in a test, a temporary directory; it never
 // comes from a request.
 func (osFiles) readFile(path string) ([]byte, error) {
+	// A record another account planted is refused before it is read; see checkOwner.
+	if err := checkOwner(path); err != nil {
+		return nil, err
+	}
 	data, err := os.ReadFile(path) //nolint:gosec // G304: the path is this package's own, see above
 	if err != nil {
 		// Wrapped, not replaced: the caller asks errors.Is about fs.ErrNotExist

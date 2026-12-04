@@ -249,19 +249,26 @@ func run(o options) error {
 	if err != nil {
 		return fmt.Errorf("opening the interface's port: %w", err)
 	}
+	token, err := newToken()
+	if err != nil {
+		return fmt.Errorf("securing the interface: %w", err)
+	}
+	// uiURL is the plain address: it is what gets logged and published. The
+	// token travels in the record and in the fragment of the address the window
+	// and the browser are opened at, never in this one.
 	uiURL := "http://" + listener.Addr().String() + "/"
 	quick := wireQuick(o)
-	server, serveErr := serve(listener, mount(application, o.peer.TailnetName, quick))
+	server, serveErr := serve(listener, mount(application, o.peer.TailnetName, quick, token))
 
 	// The port was chosen by the operating system a moment ago, so nothing
 	// outside this process knows it yet. Publishing has to happen after the
 	// bind and before anything is invited to look.
-	unpublish := publishEndpoint(uiURL, slog.Default())
+	unpublish := publishEndpoint(uiURL, token, slog.Default())
 	defer unpublish()
 
 	notifier := ui.NewToastNotifier("")
 	notes := &notices{notifier: notifier, log: slog.Default()}
-	win, stopWindow := startWindow(ctx, o, uiURL, notes)
+	win, stopWindow := startWindow(ctx, o, uiURL, token, notes)
 
 	trayErr := ui.Run(ctx, ui.Config{
 		Source:    trayStatuses(application),
@@ -272,6 +279,7 @@ func run(o options) error {
 		Quick:     quick,
 		Clip:      application.Clip,
 		UIURL:     uiURL,
+		Opener:    tokenOpener{inner: ui.NewSystemOpener(), uiURL: uiURL, token: token},
 	})
 
 	// «Выход» — and a cancelled context — must take the window with them. The
@@ -300,7 +308,7 @@ func newSSH(o options) *sshx.Lazy {
 // poller. The returned stop closes the application and then the SSH client,
 // in that order: the poller must stop asking before the connection goes.
 func startApp(ctx context.Context, o options) (*app.App, func()) {
-	tailnet := tailscale.New()
+	tailnet := tailscale.New(tailscale.WithLogger(slog.Default()))
 	services := winsvc.New()
 	ssh := newSSH(o)
 

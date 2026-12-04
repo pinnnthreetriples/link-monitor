@@ -94,6 +94,7 @@ func record() localendpoint.Record {
 		PID:       peerPID,
 		Exe:       peerExe,
 		StartedAt: peerStart,
+		Token:     testToken,
 	}
 }
 
@@ -133,6 +134,9 @@ func newInbox(t *testing.T) *inbox {
 
 	in := &inbox{status: http.StatusOK, answer: `{"ok":true,"message":"Принято."}`, pid: peerPID}
 	in.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !authorized(w, r) {
+			return
+		}
 		if r.URL.Path == "/"+whoamiPath {
 			if in.pid == 0 {
 				http.NotFound(w, r)
@@ -236,6 +240,8 @@ func TestAPeerWithNoInstanceRunningIsSaidToBeNotRunning(t *testing.T) {
 	cases := map[string]string{
 		"no record was ever published":  scriptOut + markAbsent + "\r\n",
 		"the record's process has gone": "",
+		// Planted by another account on the peer: refused, nothing dialled.
+		"the record belongs to another account": scriptOut + markForeign + "\r\n",
 	}
 	cases["the record's process has gone"] = liveAnswer(t, record(),
 		fmt.Sprintf("%s%d", markNoProc, peerPID))

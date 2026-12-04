@@ -15,6 +15,13 @@ import (
 // the JSON round trip rather than a different process.
 const tick = 100 * time.Nanosecond
 
+// minTokenLen and maxTokenLen bound a token a record may carry. 43 characters is
+// 32 bytes in base64url; anything shorter than 32 is too weak to be a secret.
+const (
+	minTokenLen = 32
+	maxTokenLen = 128
+)
+
 var (
 	// errBadRecord rejects a record that is wrong on its face, before any
 	// process is looked up: a version this build does not understand, a
@@ -44,11 +51,31 @@ func validate(rec Record) error {
 		return fmt.Errorf("%w: it names no executable", errBadRecord)
 	case rec.StartedAt.IsZero():
 		return fmt.Errorf("%w: it carries no process start time", errBadRecord)
+	case !validToken(rec.Token):
+		// The token itself is never put in the message.
+		return fmt.Errorf("%w: it carries no usable token", errBadRecord)
 	}
 	if err := checkBaseURL(rec.BaseURL); err != nil {
 		return fmt.Errorf("%w: %w", errBadRecord, err)
 	}
 	return nil
+}
+
+// validToken accepts what the wiring generates — base64url of 32 random bytes,
+// 43 characters — and a little room around it, and nothing that could not be
+// sent as an HTTP header value unchanged.
+func validToken(token string) bool {
+	if len(token) < minTokenLen || len(token) > maxTokenLen {
+		return false
+	}
+	for _, c := range token {
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '-', c == '_':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // checkBaseURL accepts only a plain http URL on this machine's own loopback

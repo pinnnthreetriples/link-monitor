@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"unicode/utf16"
 
 	"golang.org/x/crypto/ssh"
@@ -15,6 +16,39 @@ import (
 // ExitUnknown is the exit code reported when the command produced none - the
 // connection dropped, the peer killed it with a signal, or ctx expired first.
 const ExitUnknown = -1
+
+// maxOutputBytes caps each of a command's two streams. A hostile peer or a
+// runaway command would otherwise grow the buffers until the process runs out of
+// memory. The -ask mode returns Claude's whole JSON answer through stdout, so
+// the cap leaves generous room above any answer seen in practice.
+const maxOutputBytes = 8 << 20
+
+// errOutputTooLarge reports a stream that passed [maxOutputBytes]. It carries
+// no output: what the peer sent is exactly what is not to be trusted.
+var errOutputTooLarge = errors.New("the command's output exceeded the size limit")
+
+// cappedWriter collects up to limit bytes. The write that would pass the limit
+// is refused whole, the writer stays refused afterwards, and onOverflow runs
+// once so the caller can stop a command that would otherwise keep sending.
+type cappedWriter struct {
+	buf        bytes.Buffer
+	limit      int
+	overflowed atomic.Bool
+	onOverflow func()
+}
+
+func (w *cappedWriter) Write(p []byte) (int, error) {
+	if w.overflowed.Load() {
+		return 0, errOutputTooLarge
+	}
+	if w.buf.Len()+len(p) > w.limit {
+		if w.overflowed.CompareAndSwap(false, true) && w.onOverflow != nil {
+			w.onOverflow()
+		}
+		return 0, errOutputTooLarge
+	}
+	return w.buf.Write(p)
+}
 
 // Run executes one command on the peer and collects both streams.
 //
@@ -43,9 +77,13 @@ func (c *Client) Run(ctx context.Context, cmd string) (stdout, stderr string, ex
 	// says nothing we need.
 	defer func() { _ = session.Close() }()
 
-	var outBuf, errBuf bytes.Buffer
-	session.Stdout = &outBuf
-	session.Stderr = &errBuf
+	// Closing the session on overflow unblocks Run even when the command never
+	// exits; the copy that hit the limit has already stopped reading.
+	stop := func() { _ = session.Close() } // best effort: the point is only to unblock Run
+	outBuf := &cappedWriter{limit: maxOutputBytes, onOverflow: stop}
+	errBuf := &cappedWriter{limit: maxOutputBytes, onOverflow: stop}
+	session.Stdout = outBuf
+	session.Stderr = errBuf
 
 	done := make(chan error, 1)
 	go func() { done <- session.Run(cmd) }()
@@ -59,8 +97,12 @@ func (c *Client) Run(ctx context.Context, cmd string) (stdout, stderr string, ex
 		return "", "", ExitUnknown, fmt.Errorf("running a remote command on %s: %w",
 			c.cfg.hostPort(), ctx.Err())
 	case runErr := <-done:
+		if outBuf.overflowed.Load() || errBuf.overflowed.Load() {
+			return "", "", ExitUnknown, fmt.Errorf("running a remote command on %s: %w",
+				c.cfg.hostPort(), errOutputTooLarge)
+		}
 		code, err := exitCodeOf(runErr)
-		return outBuf.String(), errBuf.String(), code, err
+		return outBuf.buf.String(), errBuf.buf.String(), code, err
 	}
 }
 

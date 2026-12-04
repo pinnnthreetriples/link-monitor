@@ -45,6 +45,9 @@ func newInst(t *testing.T) *inst {
 	in.pid.Store(peerPID)
 	in.status.Store(http.StatusOK)
 	in.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !authorized(w, r) {
+			return
+		}
 		if r.URL.Path == "/"+whoamiPath {
 			in.whoamis.Add(1)
 			_, _ = fmt.Fprintf(w, `{"pid":%d}`, in.pid.Load())

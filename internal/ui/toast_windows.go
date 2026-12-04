@@ -9,7 +9,11 @@ package ui
 // -WindowStyle Hidden keeps a console from flashing over whatever the user is
 // doing.
 func toastCommand(script string) (name string, args []string, err error) {
-	return "powershell.exe", []string{
+	name, err = system32Path("WindowsPowerShell", "v1.0", "powershell.exe")
+	if err != nil {
+		return "", nil, err
+	}
+	return name, []string{
 		"-NoProfile",
 		"-NonInteractive",
 		"-WindowStyle", "Hidden",

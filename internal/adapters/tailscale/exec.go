@@ -17,40 +17,58 @@ import (
 type execRunner struct {
 	configured string
 
+	// fallbacks lists the absolute paths tried when configured is missing. It is
+	// a field so that a test can point it at a temp dir instead of at whatever
+	// this machine has installed.
+	fallbacks func() []string
+
 	once     sync.Once
 	resolved string
 	resolveE error
 }
 
 func newExecRunner(path string) *execRunner {
-	return &execRunner{configured: path}
+	return &execRunner{configured: path, fallbacks: programFilesPaths}
+}
+
+// programFilesPaths are the other places an installer puts the CLI, built from
+// the Program Files environment variables. A variable that is unset yields no
+// candidate, so a machine without them falls through to the error.
+func programFilesPaths() []string {
+	var out []string
+	for _, env := range []string{"ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"} {
+		if dir := os.Getenv(env); dir != "" {
+			out = append(out, filepath.Join(dir, "Tailscale", "tailscale.exe"))
+		}
+	}
+	return out
 }
 
 // resolve returns the executable to run: the configured path when it exists,
-// otherwise whatever "tailscale" the PATH offers, which covers non-default
-// installs and development machines.
+// otherwise the CLI under Program Files.
+//
+// There is deliberately no PATH lookup. A bare "tailscale" resolved through
+// PATH lets anyone who can write to a directory ahead of the real install
+// plant a program this tray application would then run; every candidate here
+// is an absolute path.
 //
 // gosec reads r.configured as tainted because newExecRunner takes it as a
 // parameter, and through it [WithExePath] is exported. Nothing outside this
 // program ever supplies it: production builds one runner, in [New], from the
 // compile-time constant [DefaultExePath], and WithExePath has no caller but
 // the tests in this package. No configuration file, environment variable or
-// API request reaches either. The fallback resolves the literal name
-// "tailscale" through exec.LookPath, which since Go 1.19 refuses a match
-// found by way of an empty or relative PATH entry.
+// API request reaches either.
 func (r *execRunner) resolve() (string, error) {
 	r.once.Do(func() {
-		//nolint:gosec // G703: the path is a compile-time constant, see above.
-		if info, err := os.Stat(r.configured); err == nil && !info.IsDir() {
-			r.resolved = r.configured
-			return
+		candidates := append([]string{r.configured}, r.fallbacks()...)
+		for _, path := range candidates {
+			//nolint:gosec // G703: configured path is a compile-time constant, see above.
+			if info, err := os.Stat(path); err == nil && !info.IsDir() {
+				r.resolved = path
+				return
+			}
 		}
-		onPath, err := exec.LookPath("tailscale")
-		if err != nil {
-			r.resolveE = fmt.Errorf("tailscale CLI not found at %q nor on PATH: %w", r.configured, err)
-			return
-		}
-		r.resolved = onPath
+		r.resolveE = fmt.Errorf("tailscale CLI not found at %q nor under Program Files", r.configured)
 	})
 	return r.resolved, r.resolveE
 }

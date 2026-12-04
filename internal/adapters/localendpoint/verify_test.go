@@ -21,6 +21,7 @@ func good() Record {
 		PID:       4242,
 		Exe:       theExe,
 		StartedAt: theStart,
+		Token:     testToken,
 	}
 }
 
@@ -60,6 +61,13 @@ func TestValidateAcceptsOnlyARecordWorthActingOn(t *testing.T) {
 		{name: "no executable", mutate: func(r *Record) { r.Exe = "" }, wantErr: true},
 		{name: "a blank executable", mutate: func(r *Record) { r.Exe = "   " }, wantErr: true},
 		{name: "no start time", mutate: func(r *Record) { r.StartedAt = time.Time{} }, wantErr: true},
+		{name: "no token", mutate: func(r *Record) { r.Token = "" }, wantErr: true},
+		{name: "a token too short to be a secret", mutate: func(r *Record) { r.Token = "abc" }, wantErr: true},
+		{
+			name:    "a token that is not a header value",
+			mutate:  func(r *Record) { r.Token = good().Token + " X" },
+			wantErr: true,
+		},
 		{
 			name:    "an address on the network",
 			mutate:  func(r *Record) { r.BaseURL = "http://100.127.188.87:52341/" },

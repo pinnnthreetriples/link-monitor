@@ -23,10 +23,10 @@ func TestOriginGuardRequiresRequestOrigin(t *testing.T) {
 		{"origin with path", "127.0.0.1:8731", "http://127.0.0.1:8731/path", http.StatusForbidden},
 		{"same foreign origin", "evil.example:8731", "http://evil.example:8731", http.StatusForbidden},
 	}
-	h := New(Deps{Status: newFakeStatus()})
+	h := newAPI(Deps{Status: newFakeStatus()})
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodGet, "http://"+tc.host+"/api/status", nil)
+			req := authorize(httptest.NewRequest(http.MethodGet, "http://"+tc.host+"/api/status", nil))
 			req.Header.Set("Origin", tc.origin)
 			rec := httptest.NewRecorder()
 			h.ServeHTTP(rec, req)
@@ -40,7 +40,7 @@ func TestOriginGuardRequiresRequestOrigin(t *testing.T) {
 func TestOriginGuardRejectsNonlocalHostWithoutOrigin(t *testing.T) {
 	t.Parallel()
 
-	h := New(Deps{Status: newFakeStatus()})
+	h := newAPI(Deps{Status: newFakeStatus()})
 	for _, tc := range []struct {
 		name string
 		host string
@@ -54,7 +54,7 @@ func TestOriginGuardRejectsNonlocalHostWithoutOrigin(t *testing.T) {
 		{"invalid port", "127.0.0.1:bad", http.StatusForbidden},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8731/api/status", nil)
+			req := authorize(httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8731/api/status", nil))
 			req.Host = tc.host
 			rec := httptest.NewRecorder()
 			h.ServeHTTP(rec, req)
@@ -69,8 +69,8 @@ func TestOriginGuardAllowsPeerclipThroughSSHTunnel(t *testing.T) {
 	t.Parallel()
 
 	h, clip := clipHandler(clipOn())
-	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:48217/api/clip/receive",
-		strings.NewReader(`{"text":"from peer"}`))
+	req := authorize(httptest.NewRequest(http.MethodPost, "http://127.0.0.1:48217/api/clip/receive",
+		strings.NewReader(`{"text":"from peer"}`)))
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {

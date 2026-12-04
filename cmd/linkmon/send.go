@@ -17,6 +17,7 @@ import (
 
 	"github.com/pinnnthreetriples/link-monitor/internal/adapters/localendpoint"
 	"github.com/pinnnthreetriples/link-monitor/internal/adapters/tailscale"
+	"github.com/pinnnthreetriples/link-monitor/internal/app/httpapi"
 	"github.com/pinnnthreetriples/link-monitor/internal/ui"
 )
 
@@ -130,6 +131,14 @@ func checkFile(raw string) (string, os.FileInfo, error) {
 // the local Tailscale daemon about it — two copies pushing the same file would
 // each report a transfer nobody asked for twice.
 func send(ctx context.Context, o options, path string, log *slog.Logger) error {
+	if httpapi.CheckSendPath(path) != nil {
+		// The running instance's API takes only a path on a local drive, since
+		// any process that reaches it can choose the path. This one is the
+		// user's own request — typically a file on a network share — so it is
+		// sent from here, which needs no one's permission to read it.
+		log.Info("the file is not on a local drive; sending it from here", "file", filepath.Base(path))
+		return sendDirect(ctx, o, path)
+	}
 	rec, err := localendpoint.Find()
 	switch {
 	case err == nil:
@@ -174,6 +183,7 @@ func handOff(ctx context.Context, rec localendpoint.Record, peer, path string) (
 		return true, fmt.Errorf("building the hand-off request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(localendpoint.TokenHeader, rec.Token)
 
 	resp, err := handOffClient().Do(req)
 	if err != nil {

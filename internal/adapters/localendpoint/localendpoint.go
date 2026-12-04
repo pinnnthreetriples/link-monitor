@@ -29,27 +29,25 @@
 // recycled, the instance holding it must have gone, and then there is no
 // process left for the confirmation to match.
 //
-// This is proof of process identity rather than a token the reader presents,
-// for two reasons. The API deliberately has no authentication — see
-// internal/app/httpapi, whose argument is that a token kept beside the socket
-// it protects is theatre against an attacker who is already this user — and a
-// token would have to be checked by the API to mean anything. And a token would
-// only prove that the reader had read the file; what the reader actually needs
-// to know is that the listener is this program, which is what the operating
-// system is asked here.
+// This is proof of process identity, and it answers a different question from
+// the token below: the reader needs to know that the listener is this program,
+// which is what the operating system is asked here. Whether the *caller* may use
+// the API is the token's job.
 //
-// # Why the contents are safe to write down
+// # The token, and why the file is protected
 //
-// The record holds a loopback URL, this process's own pid, the path of the exe
-// that is running, and the moment it started. None of that is a secret: it
-// describes a process that any program running as this user can already see in
-// the process list, and the address it names is reachable from this machine
-// only. Nothing that would matter if it leaked — no key material, no key path,
-// no auth key, no file contents — is in here, and nothing ever should be: this
-// file is a signpost, not a keyring. It is written under %LOCALAPPDATA%, whose
-// ACL Windows grants to this user, SYSTEM and the Administrators group and to
-// nobody else, and it is created with mode 0600 so that a build on another
-// operating system cannot quietly widen it.
+// The loopback port is reachable by every account on the machine, so the API
+// requires a per-run secret in a header (see internal/app/httpapi). The record
+// is how the legitimate callers learn it: the Explorer verb reads the file, and
+// the peer's instance reads it over SSH, as this user. The file is written with
+// a protected DACL naming only its owner, SYSTEM and the Administrators group,
+// so another local account that can reach the port cannot read the token — which
+// is what makes the token worth having. On other platforms the mode is 0600.
+//
+// Apart from the token, the record holds a loopback URL, this process's own pid,
+// the path of the exe and the moment it started, none of which is sensitive. No
+// key material, key path, auth key or file content is in here, and nothing of
+// that kind ever should be.
 package localendpoint
 
 import (
@@ -57,6 +55,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sync"
@@ -65,7 +64,17 @@ import (
 
 // Version is the record's schema version. A reader refuses a version it does
 // not know rather than guessing at fields that may have moved.
-const Version = 1
+//
+// Version 2 added Token. A version 1 record is refused, not read without one:
+// the API behind it now answers 401 to a request with no token, so a reader
+// that accepted the old record would only fail later and less clearly. Both
+// machines are updated together; see Record.Token.
+const Version = 2
+
+// TokenHeader is the request header the record's Token is sent in. The API
+// (internal/app/httpapi) names the same header; a test on each side pins the
+// spelling, because an adapter may not import the app layer to share a constant.
+const TokenHeader = "X-LinkMonitor-Token"
 
 // dirName and fileName are where the record lives under %LOCALAPPDATA%.
 const (
@@ -89,6 +98,32 @@ type Record struct {
 	// the moment this record was written. It is the field that makes a reused
 	// pid detectable, so it must come from the same source the reader will ask.
 	StartedAt time.Time `json:"startedAt"`
+	// Token is this run's API secret: the value every request to BaseURL must
+	// carry in the X-LinkMonitor-Token header. It is what stops another account
+	// on this machine — one that can reach the loopback port and read the process
+	// list, but not this user's profile — from driving the API. The file is
+	// therefore written with a DACL that names only its owner, SYSTEM and the
+	// Administrators group (see store_windows.go), and the token is never logged:
+	// Record's String and LogValue leave it out.
+	Token string `json:"token"`
+}
+
+// String renders the record for a message, without the token. A %v or %+v of a
+// Record is the easiest way to leak a secret into a log by accident.
+func (rec Record) String() string {
+	return fmt.Sprintf("{version %d, %s, pid %d, exe %s, started %s}",
+		rec.Version, rec.BaseURL, rec.PID, rec.Exe, format(rec.StartedAt))
+}
+
+// LogValue keeps the token out of structured logs, which would otherwise encode
+// the exported fields one by one.
+func (rec Record) LogValue() slog.Value {
+	return slog.GroupValue(
+		slog.Int("version", rec.Version),
+		slog.String("baseURL", rec.BaseURL),
+		slog.Int("pid", rec.PID),
+		slog.String("exe", rec.Exe),
+	)
 }
 
 var (
@@ -147,12 +182,12 @@ func realDeps() deps { return deps{files: osFiles{}, process: osProcess{}} }
 // harmless, and a record left behind by a killed process is refused by [Find]
 // rather than believed — but leaving one behind still costs the next reader a
 // pointless check, so shutdown should tidy up.
-func Publish(baseURL string) (remove func() error, err error) {
+func Publish(baseURL, token string) (remove func() error, err error) {
 	path, err := Path()
 	if err != nil {
 		return nil, err
 	}
-	return publish(realDeps(), path, os.Getpid(), baseURL)
+	return publish(realDeps(), path, os.Getpid(), baseURL, token)
 }
 
 // publish is [Publish] with the seams and the location injected.
@@ -162,13 +197,16 @@ func Publish(baseURL string) (remove func() error, err error) {
 // operating system, so the writer has to record what the operating system says,
 // or the two would be comparing a path Go resolved against a path Windows
 // reports.
-func publish(d deps, path string, pid int, baseURL string) (func() error, error) {
+func publish(d deps, path string, pid int, baseURL, token string) (func() error, error) {
 	exe, startedAt, err := d.process.info(pid)
 	if err != nil {
 		return nil, fmt.Errorf("publishing the endpoint record: %w", err)
 	}
 
-	rec := Record{Version: Version, BaseURL: baseURL, PID: pid, Exe: exe, StartedAt: startedAt.UTC()}
+	rec := Record{
+		Version: Version, BaseURL: baseURL, PID: pid, Exe: exe,
+		StartedAt: startedAt.UTC(), Token: token,
+	}
 	if err := validate(rec); err != nil {
 		return nil, fmt.Errorf("publishing the endpoint record: %w", err)
 	}

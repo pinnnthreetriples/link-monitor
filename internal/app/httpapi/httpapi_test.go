@@ -36,7 +36,7 @@ func isRussian(s string) bool {
 func TestStatusBeforeTheFirstProbe(t *testing.T) {
 	t.Parallel()
 
-	h := New(Deps{Status: newFakeStatus()})
+	h := newAPI(Deps{Status: newFakeStatus()})
 	rec := do(t, h, http.MethodGet, "/api/status", "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("code = %d", rec.Code)
@@ -80,7 +80,7 @@ func TestStatusCarriesTheDiagnosisOwnWordAboutThePeer(t *testing.T) {
 		src.latest, src.hasLatest = res, true
 
 		var got Status
-		decode(t, do(t, New(Deps{Status: src}), http.MethodGet, "/api/status", ""), &got)
+		decode(t, do(t, newAPI(Deps{Status: src}), http.MethodGet, "/api/status", ""), &got)
 		if got.PeerState != want.String() {
 			t.Errorf("PeerState = %q, want %q", got.PeerState, want)
 		}
@@ -96,7 +96,7 @@ func lastDiagnosis(t *testing.T) Status {
 	src.latest, src.hasLatest, src.checking = sampleResult(), true, true
 
 	var got Status
-	decode(t, do(t, New(Deps{Status: src}), http.MethodGet, "/api/status", ""), &got)
+	decode(t, do(t, newAPI(Deps{Status: src}), http.MethodGet, "/api/status", ""), &got)
 	return got
 }
 
@@ -136,7 +136,7 @@ func TestStatusWithoutAPoller(t *testing.T) {
 	t.Parallel()
 
 	var got Status
-	decode(t, do(t, New(Deps{}), http.MethodGet, "/api/status", ""), &got)
+	decode(t, do(t, newAPI(Deps{}), http.MethodGet, "/api/status", ""), &got)
 	if got.Overall != "unknown" || got.Checking {
 		t.Errorf("status = %+v", got)
 	}
@@ -147,7 +147,7 @@ func TestCheckProbesAndReturnsTheResult(t *testing.T) {
 
 	src := newFakeStatus()
 	src.checkRes = sampleResult()
-	h := New(Deps{Status: src})
+	h := newAPI(Deps{Status: src})
 
 	rec := do(t, h, http.MethodPost, "/api/check", "")
 	if rec.Code != http.StatusOK {
@@ -165,14 +165,14 @@ func TestCheckReportsAStoppedPollerAndATimeout(t *testing.T) {
 
 	stopped := newFakeStatus()
 	stopped.checkErr = app.ErrPollerStopped
-	rec := do(t, New(Deps{Status: stopped}), http.MethodPost, "/api/check", "")
+	rec := do(t, newAPI(Deps{Status: stopped}), http.MethodPost, "/api/check", "")
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Errorf("stopped poller code = %d", rec.Code)
 	}
 
 	slow := newFakeStatus()
 	slow.checkErr = errBoom
-	rec = do(t, New(Deps{Status: slow}), http.MethodPost, "/api/check", "")
+	rec = do(t, newAPI(Deps{Status: slow}), http.MethodPost, "/api/check", "")
 	if rec.Code != http.StatusGatewayTimeout {
 		t.Errorf("failed check code = %d", rec.Code)
 	}
@@ -182,7 +182,7 @@ func TestCheckReportsAStoppedPollerAndATimeout(t *testing.T) {
 		t.Errorf("message is not Russian: %q", body.Message)
 	}
 
-	rec = do(t, New(Deps{}), http.MethodPost, "/api/check", "")
+	rec = do(t, newAPI(Deps{}), http.MethodPost, "/api/check", "")
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Errorf("no poller code = %d", rec.Code)
 	}
@@ -192,7 +192,7 @@ func TestFixRunsTheRepairAndReportsIt(t *testing.T) {
 	t.Parallel()
 
 	fixes := &fakeFixes{out: app.FixOutcome{OK: false, Message: "Нужны права", NeedsAdmin: true}}
-	h := New(Deps{Fixes: fixes})
+	h := newAPI(Deps{Fixes: fixes})
 
 	rec := do(t, h, http.MethodPost, "/api/fix", `{"id":"start_tailscale"}`)
 	if rec.Code != http.StatusOK {
@@ -211,7 +211,7 @@ func TestFixRunsTheRepairAndReportsIt(t *testing.T) {
 func TestFixRejectsRubbishAndReportsAMissingFixer(t *testing.T) {
 	t.Parallel()
 
-	rec := do(t, New(Deps{Fixes: &fakeFixes{}}), http.MethodPost, "/api/fix", `{"id":`)
+	rec := do(t, newAPI(Deps{Fixes: &fakeFixes{}}), http.MethodPost, "/api/fix", `{"id":`)
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("bad JSON code = %d", rec.Code)
 	}
@@ -221,12 +221,12 @@ func TestFixRejectsRubbishAndReportsAMissingFixer(t *testing.T) {
 		t.Errorf("message is not Russian: %q", body.Message)
 	}
 
-	rec = do(t, New(Deps{Fixes: &fakeFixes{}}), http.MethodPost, "/api/fix", `{"неизвестно":1}`)
+	rec = do(t, newAPI(Deps{Fixes: &fakeFixes{}}), http.MethodPost, "/api/fix", `{"неизвестно":1}`)
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("unknown field code = %d", rec.Code)
 	}
 
-	rec = do(t, New(Deps{}), http.MethodPost, "/api/fix", `{"id":"x"}`)
+	rec = do(t, newAPI(Deps{}), http.MethodPost, "/api/fix", `{"id":"x"}`)
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Errorf("no fixer code = %d", rec.Code)
 	}
@@ -236,7 +236,7 @@ func TestFixRejectsAnOversizedBody(t *testing.T) {
 	t.Parallel()
 
 	body := `{"id":"` + strings.Repeat("x", maxBodyBytes+16) + `"}`
-	rec := do(t, New(Deps{Fixes: &fakeFixes{}}), http.MethodPost, "/api/fix", body)
+	rec := do(t, newAPI(Deps{Fixes: &fakeFixes{}}), http.MethodPost, "/api/fix", body)
 	if rec.Code != http.StatusRequestEntityTooLarge {
 		t.Errorf("code = %d, want 413", rec.Code)
 	}
@@ -246,7 +246,7 @@ func TestHistoryRendersTheUptimeStrip(t *testing.T) {
 	t.Parallel()
 
 	at := time.Date(2026, 9, 7, 9, 0, 0, 0, time.UTC)
-	h := New(Deps{History: &fakeHistory{points: []app.Point{
+	h := newAPI(Deps{History: &fakeHistory{points: []app.Point{
 		{At: at, State: core.StateOK},
 		{At: at.Add(time.Minute), State: core.StateFail},
 	}}})
@@ -260,7 +260,7 @@ func TestHistoryRendersTheUptimeStrip(t *testing.T) {
 		t.Errorf("points = %+v", got.Points)
 	}
 
-	decode(t, do(t, New(Deps{}), http.MethodGet, "/api/history", ""), &got)
+	decode(t, do(t, newAPI(Deps{}), http.MethodGet, "/api/history", ""), &got)
 	if got.Points == nil || len(got.Points) != 0 {
 		t.Errorf("without a history the strip must be an empty array, got %v", got.Points)
 	}
@@ -269,7 +269,7 @@ func TestHistoryRendersTheUptimeStrip(t *testing.T) {
 func TestPeersListsTheTailnet(t *testing.T) {
 	t.Parallel()
 
-	h := New(Deps{
+	h := newAPI(Deps{
 		Peers: &fakePeers{peers: []app.Peer{
 			{Name: "workspace-claude-pc", Addr: "100.124.47.73", Online: true, Self: true},
 			{Name: "iphone181", Addr: "100.64.6.3"},
@@ -296,7 +296,7 @@ func TestPeersListsTheTailnet(t *testing.T) {
 func TestPeersNamesTheConfiguredPeerEvenWhenItIsAbsent(t *testing.T) {
 	t.Parallel()
 
-	h := New(Deps{
+	h := newAPI(Deps{
 		Peers: &fakePeers{peers: []app.Peer{
 			{Name: "workspace-claude-pc", Addr: "100.124.47.73", Online: true, Self: true},
 			{Name: "iphone181", Addr: "100.64.6.3"},
@@ -321,7 +321,7 @@ func TestPeersNamesTheConfiguredPeerEvenWhenItIsAbsent(t *testing.T) {
 func TestPeersReportsAnEmptyConfiguredPeerWhenNoneIsSet(t *testing.T) {
 	t.Parallel()
 
-	h := New(Deps{Peers: &fakePeers{peers: []app.Peer{{Name: "iphone181", Addr: "100.64.6.3"}}}})
+	h := newAPI(Deps{Peers: &fakePeers{peers: []app.Peer{{Name: "iphone181", Addr: "100.64.6.3"}}}})
 
 	rec := do(t, h, http.MethodGet, "/api/peers", "")
 	if !strings.Contains(rec.Body.String(), `"configuredPeer":""`) {
@@ -332,11 +332,11 @@ func TestPeersReportsAnEmptyConfiguredPeerWhenNoneIsSet(t *testing.T) {
 func TestPeersReportsFailures(t *testing.T) {
 	t.Parallel()
 
-	rec := do(t, New(Deps{Peers: &fakePeers{err: errBoom}}), http.MethodGet, "/api/peers", "")
+	rec := do(t, newAPI(Deps{Peers: &fakePeers{err: errBoom}}), http.MethodGet, "/api/peers", "")
 	if rec.Code != http.StatusBadGateway {
 		t.Errorf("code = %d", rec.Code)
 	}
-	rec = do(t, New(Deps{}), http.MethodGet, "/api/peers", "")
+	rec = do(t, newAPI(Deps{}), http.MethodGet, "/api/peers", "")
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Errorf("no peer source code = %d", rec.Code)
 	}
@@ -367,9 +367,9 @@ func TestOriginGuard(t *testing.T) {
 		{"127.0.0.1:8731", "http://127.0.0.1.evil.com", http.StatusForbidden},
 		{"127.0.0.1:8731", "://", http.StatusForbidden},
 	}
-	h := New(Deps{Status: newFakeStatus()})
+	h := newAPI(Deps{Status: newFakeStatus()})
 	for _, tc := range cases {
-		req := httptest.NewRequest(http.MethodGet, "http://"+tc.host+"/api/status", nil)
+		req := authorize(httptest.NewRequest(http.MethodGet, "http://"+tc.host+"/api/status", nil))
 		if tc.origin != "" {
 			req.Header.Set("Origin", tc.origin)
 		}
@@ -391,7 +391,7 @@ func TestOriginGuard(t *testing.T) {
 func TestUnknownPathAndWrongMethodAnswerInJSON(t *testing.T) {
 	t.Parallel()
 
-	h := New(Deps{Status: newFakeStatus()})
+	h := newAPI(Deps{Status: newFakeStatus()})
 
 	rec := do(t, h, http.MethodGet, "/api/нет-такого", "")
 	if rec.Code != http.StatusNotFound {

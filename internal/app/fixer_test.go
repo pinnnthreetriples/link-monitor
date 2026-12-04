@@ -273,3 +273,16 @@ func TestFixerSurvivesAScriptItCannotBuild(t *testing.T) {
 		t.Fatal("an empty service name built a script")
 	}
 }
+
+func TestQuotePowerShellLiteralDoublesEveryTypographicQuote(t *testing.T) {
+	t.Parallel()
+	for _, q := range []string{"\u2018", "\u2019", "\u201a", "\u201b"} {
+		got, err := quotePowerShellLiteral("a" + q + "b")
+		if err != nil {
+			t.Fatalf("quoting %U: %v", []rune(q)[0], err)
+		}
+		if want := "'a" + q + q + "b'"; got != want {
+			t.Errorf("quoting %U: got %q, want %q", []rune(q)[0], got, want)
+		}
+	}
+}

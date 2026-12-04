@@ -40,7 +40,7 @@ func TestToastNotifierRunsPowerShellWithTheRussianTextIntact(t *testing.T) {
 	if r.runs != 1 {
 		t.Fatalf("ran %d commands, want 1", r.runs)
 	}
-	if !strings.EqualFold(r.name, "powershell.exe") {
+	if !isSystem32Program(r.name, "powershell.exe") {
 		t.Errorf("ran %q, want powershell.exe", r.name)
 	}
 	for _, want := range []string{"-NoProfile", "-NonInteractive", "-EncodedCommand"} {

@@ -19,6 +19,9 @@ const (
 	markRecord  = "RECORD "
 	markProcess = "PROCESS "
 	markNoProc  = "NOPROCESS "
+	// markForeign: the record exists but another account owns it — planted,
+	// not published by this user's instance (see localendpoint.checkOwner).
+	markForeign = "FOREIGN"
 )
 
 // stampFormat is how the script writes the peer's process creation time: .NET's
@@ -39,6 +42,9 @@ const stampFormat = "2006-01-02T15:04:05.9999999Z07:00"
 var recordScript = strings.Join([]string{
 	`$path = Join-Path $env:LOCALAPPDATA '` + localendpoint.RelativePath() + `'`,
 	`if (-not (Test-Path -LiteralPath $path)) { Write-Output '` + markAbsent + `'; exit 0 }`,
+	`$own = (Get-Acl -LiteralPath $path).GetOwner([Security.Principal.SecurityIdentifier]).Value`,
+	`$me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value`,
+	`if ($own -ne $me -and $own -ne 'S-1-5-32-544') { Write-Output '` + markForeign + `'; exit 0 }`,
 	`$raw = [IO.File]::ReadAllBytes($path)`,
 	`Write-Output ('` + markRecord + `' + [Convert]::ToBase64String($raw))`,
 	`try {`,
@@ -120,6 +126,9 @@ func scanAnswer(stdout string) (rec localendpoint.Record, found bool, proc *peer
 		switch {
 		case line == markAbsent:
 			return localendpoint.Record{}, false, nil, nil
+		case line == markForeign:
+			return localendpoint.Record{}, false, nil, fmt.Errorf(
+				"the endpoint record was written by another account: %w", localendpoint.ErrStale)
 		case strings.HasPrefix(line, markRecord):
 			rec, err = decodeRecord(strings.TrimPrefix(line, markRecord))
 			if err != nil {

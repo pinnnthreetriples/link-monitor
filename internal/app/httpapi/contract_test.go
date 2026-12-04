@@ -49,7 +49,7 @@ func contractHandler() http.Handler {
 	src.checkRes = sampleResult()
 	at := time.Date(2026, 9, 7, 11, 0, 0, 0, time.UTC)
 
-	return New(Deps{
+	return newAPI(Deps{
 		Status:  src,
 		Fixes:   &fakeFixes{out: app.FixOutcome{OK: true, Message: "Готово"}},
 		History: &fakeHistory{points: []app.Point{{At: at, State: core.StateOK}}},

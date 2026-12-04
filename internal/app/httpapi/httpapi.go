@@ -2,14 +2,28 @@
 // UI window talks to. It serves JSON over loopback and streams status changes
 // as Server-Sent Events.
 //
-// Authentication: there is none, on purpose. The listener binds 127.0.0.1, so
-// only a process already running as this user can reach it, and such a process
-// could read the user's files and keys anyway — a token kept next to the socket
-// it protects would be theatre. What is defended against is the one attacker
-// loopback does not exclude: a web page in the user's browser, which can send
-// cross-origin requests to 127.0.0.1. Hence [allowedOrigin]: the Host must
-// name loopback, and a browser Origin must match that Host and the HTTP scheme.
-// Requests with no Origin from local clients and SSH port forwards are allowed.
+// # Authentication
+//
+// The listener binds 127.0.0.1, which keeps the network out but not the other
+// accounts on this machine: any process of any user can connect to a loopback
+// port, and the API can send a readable file to the peer, post to the shared
+// clipboard and open tunnels. So every route needs the per-run secret [Deps.Token]
+// in the [TokenHeader] header; a request without it, or with another one, is
+// answered 401. The secret reaches the window in the URL fragment (which is never
+// sent to a server), and reaches the two other legitimate callers — the Explorer
+// verb and the peer's instance — through the endpoint record, a file only this
+// user, SYSTEM and the Administrators can read. See internal/adapters/localendpoint.
+// EventSource cannot set a header, so GET /api/events alone also takes ?token=.
+//
+// Three checks stand in front of the token, in this order, and keep their own
+// reasons. [guardOrigin] is the defence against a web page in the user's
+// browser, which can send cross-origin requests to 127.0.0.1: the Host must name
+// loopback, and a browser Origin must match that Host and the HTTP scheme.
+// [guardFetchSite] refuses what the browser itself labels cross-site or
+// same-site. [guardJSON] refuses a body that is not declared JSON, so a "simple"
+// cross-origin form post cannot reach a handler. Requests with no Origin from
+// local clients and SSH port forwards pass the first two and are held by the
+// token.
 //
 // Every message this package returns is Russian; Go error strings are wrapped
 // and dropped here rather than shown.
@@ -23,6 +37,7 @@ import (
 	"net/netip"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/pinnnthreetriples/link-monitor/internal/app"
 	"github.com/pinnnthreetriples/link-monitor/internal/core/diagnose"
@@ -115,6 +130,10 @@ type Deps struct {
 	Sync         SyncService
 	Clip         ClipService
 	FolderOpener FolderOpener
+	// Token is the per-run secret every request must present in [TokenHeader].
+	// It must not be empty: with no token every request is refused, so a wiring
+	// that forgot it fails closed instead of serving the API to anyone.
+	Token string
 	// DefaultPeer is the tailnet name of the machine this install watches: the
 	// one a file goes to when the request names none, and the one GET /api/peers
 	// reports as configuredPeer so the UI never has to guess it from the list.
@@ -124,12 +143,32 @@ type Deps struct {
 // server holds the dependencies for the handlers.
 type server struct {
 	deps Deps
+
+	// imageSlot admits one clipboard image body at a time, which bounds memory
+	// however many local clients post images. imageTimeout bounds how long that
+	// one body may take to arrive, so a client that stalls cannot keep the slot.
+	imageSlot    chan struct{}
+	imageTimeout time.Duration
 }
 
 // New builds the API handler. The returned handler is safe for concurrent use
 // and does not listen on anything by itself — see [Listen].
 func New(deps Deps) http.Handler {
-	s := &server{deps: deps}
+	return newServer(deps).handler()
+}
+
+// newServer builds the handlers' state with the production limits; a test can
+// shorten them before calling handler.
+func newServer(deps Deps) *server {
+	return &server{
+		deps:         deps,
+		imageSlot:    make(chan struct{}, 1),
+		imageTimeout: clipImageReadTimeout,
+	}
+}
+
+// handler mounts every route behind the guards.
+func (s *server) handler() http.Handler {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /api/status", s.handleStatus)
@@ -168,7 +207,7 @@ func New(deps Deps) http.Handler {
 	}
 	mux.HandleFunc("/", s.handleNotFound)
 
-	return guardOrigin(mux)
+	return guardOrigin(guardFetchSite(guardToken(s.deps.Token, guardJSON(mux))))
 }
 
 // apiPaths is every path this API answers on, for the wrong-method fallback.
