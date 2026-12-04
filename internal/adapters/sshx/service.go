@@ -80,7 +80,7 @@ func serviceStatusScript(name string) (string, error) {
 }
 
 // quotePowerShellLiteral renders s as a PowerShell single-quoted string, in
-// which the only special character is the quote itself, doubled. Control
+// which the only special characters are the quotes, each doubled. Control
 // characters are refused rather than escaped: no Windows service is named with
 // one, so their presence means the caller passed something it should not have.
 func quotePowerShellLiteral(s string) (string, error) {
@@ -92,5 +92,21 @@ func quotePowerShellLiteral(s string) (string, error) {
 			return "", fmt.Errorf("sshx: refusing a PowerShell literal with a control character (%U)", r)
 		}
 	}
-	return "'" + strings.ReplaceAll(s, "'", "''") + "'", nil
+	return "'" + doubleSingleQuotes(s) + "'", nil
+}
+
+// doubleSingleQuotes doubles every character PowerShell reads as a single
+// quote: the ASCII apostrophe and the typographic U+2018, U+2019, U+201A and
+// U+201B. Doubling any of them inside a single-quoted string yields that
+// character, so the literal cannot be closed early.
+func doubleSingleQuotes(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		b.WriteRune(r)
+		switch r {
+		case '\'', '\u2018', '\u2019', '\u201a', '\u201b':
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }

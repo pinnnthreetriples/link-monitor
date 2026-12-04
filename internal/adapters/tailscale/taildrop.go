@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	"tailscale.com/tailcfg"
+
+	"github.com/pinnnthreetriples/link-monitor/internal/core/foldersync"
 )
 
 // errUnsafeName guards against an inbox entry that tries to escape the target
@@ -53,6 +55,10 @@ func (c *Client) SendFile(ctx context.Context, path string, peer string) error {
 // ReceiveFiles drains the Taildrop inbox into targetDir and returns the paths
 // written, in the order they were taken. A file that fails midway stops the
 // drain: the paths already written are returned alongside the error.
+//
+// An entry whose name safeBase refuses is the exception: it is left in the
+// inbox and the drain goes on, so one badly named file cannot hold back every
+// file queued behind it. The refusal is still returned once the rest is in.
 func (c *Client) ReceiveFiles(ctx context.Context, targetDir string) ([]string, error) {
 	waiting, err := c.daemon.WaitingFiles(ctx)
 	if err != nil {
@@ -66,6 +72,7 @@ func (c *Client) ReceiveFiles(ctx context.Context, targetDir string) ([]string, 
 	}
 
 	written := make([]string, 0, len(waiting))
+	var refused error
 	for _, wf := range waiting {
 		if err := ctx.Err(); err != nil {
 			return written, fmt.Errorf("taildrop receive: %w", err)
@@ -74,11 +81,14 @@ func (c *Client) ReceiveFiles(ctx context.Context, targetDir string) ([]string, 
 		if path != "" {
 			written = append(written, path)
 		}
-		if err != nil {
-			return written, err
+		switch {
+		case errors.Is(err, errUnsafeName):
+			refused = errors.Join(refused, err)
+		case err != nil:
+			return written, errors.Join(refused, err)
 		}
 	}
-	return written, nil
+	return written, refused
 }
 
 // receiveOne writes a single waiting file and clears it from the inbox. It may
@@ -119,6 +129,12 @@ func (c *Client) receiveOne(ctx context.Context, dir, waitingName string) (strin
 	}
 	if err := f.Close(); err != nil {
 		return "", fmt.Errorf("closing %s: %w", base, err)
+	}
+	// The file is whole. Telling Windows where it came from is a courtesy to
+	// the person who opens it, not part of receiving it: a failure is logged,
+	// by name only, and the file stays.
+	if err := c.markWeb(dst); err != nil {
+		c.log.Warn("could not mark a received file as downloaded", "file", base, "err", err)
 	}
 
 	if err := c.daemon.DeleteWaitingFile(ctx, waitingName); err != nil {
@@ -164,7 +180,10 @@ func nodeMatches(n *tailcfg.Node, want string) bool {
 }
 
 // safeBase reduces an inbox name to a plain file name inside the target
-// directory, refusing anything that reaches outside it.
+// directory, refusing anything that reaches outside it. Beyond the separator
+// and volume checks it applies foldersync.SafeComponent, the rule the shared
+// folder applies to every name the peer sends: no alternate data streams, no
+// device names, no trailing dot or space, no bidirectional controls.
 func safeBase(name string) (string, error) {
 	clean := strings.TrimSpace(name)
 	if clean == "" || clean == "." || clean == ".." {
@@ -174,6 +193,9 @@ func safeBase(name string) (string, error) {
 		return "", fmt.Errorf("taildrop inbox entry %q: %w", name, errUnsafeName)
 	}
 	if base := filepath.Base(clean); base != clean {
+		return "", fmt.Errorf("taildrop inbox entry %q: %w", name, errUnsafeName)
+	}
+	if err := foldersync.SafeComponent(clean); err != nil {
 		return "", fmt.Errorf("taildrop inbox entry %q: %w", name, errUnsafeName)
 	}
 	return clean, nil

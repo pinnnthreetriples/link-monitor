@@ -80,7 +80,7 @@ func syncedStatus() app.SyncStatus {
 // syncHandler is a handler with one shared folder in the state given.
 func syncHandler(st app.SyncStatus) (http.Handler, *fakeSync) {
 	folder := &fakeSync{status: st}
-	return New(Deps{Sync: folder}), folder
+	return newAPI(Deps{Sync: folder}), folder
 }
 
 func TestTheSharedFolderIsReportedInFull(t *testing.T) {
@@ -214,7 +214,7 @@ func TestASharedFolderNobodyChoseAnswersThatItIsOff(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			res := do(t, New(tc.deps), http.MethodGet, "/api/sync", "")
+			res := do(t, newAPI(tc.deps), http.MethodGet, "/api/sync", "")
 			if res.Code != http.StatusOK {
 				t.Errorf("status = %d, want 200: off is not a fault", res.Code)
 			}
@@ -373,7 +373,7 @@ func TestAskingForAPassOnAFolderThatIsOffIsRefusedPolitely(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			res := do(t, New(tc.deps), http.MethodPost, "/api/sync/run", "")
+			res := do(t, newAPI(tc.deps), http.MethodPost, "/api/sync/run", "")
 			if res.Code != http.StatusServiceUnavailable {
 				t.Errorf("status = %d, want 503", res.Code)
 			}

@@ -103,18 +103,17 @@ func TestExecRunnerHonoursContext(t *testing.T) {
 	}
 }
 
-// emptyPath removes every directory from PATH, so that looking a program up
-// there is guaranteed to fail whatever is installed on the machine.
-func emptyPath(t *testing.T) {
-	t.Helper()
-	t.Setenv("PATH", t.TempDir())
+// noFallbacks makes the runner look nowhere but at its configured path, so a
+// lookup is guaranteed to fail whatever is installed on the machine.
+func noFallbacks(r *execRunner) *execRunner {
+	r.fallbacks = func() []string { return nil }
+	return r
 }
 
 func TestExecRunnerWithoutAnExecutable(t *testing.T) {
-	emptyPath(t)
 	missing := filepath.Join(t.TempDir(), "tailscale.exe")
 
-	r := newExecRunner(missing)
+	r := noFallbacks(newExecRunner(missing))
 	_, err := r.Run(context.Background(), "serve", "reset")
 	if err == nil {
 		t.Fatal("Run() error = nil, want one: the CLI is not there")
@@ -131,36 +130,61 @@ func TestExecRunnerWithoutAnExecutable(t *testing.T) {
 }
 
 func TestExecRunnerRefusesADirectory(t *testing.T) {
-	emptyPath(t)
-
-	if _, err := newExecRunner(t.TempDir()).Run(context.Background(), "serve"); err == nil {
+	if _, err := noFallbacks(newExecRunner(t.TempDir())).Run(context.Background(), "serve"); err == nil {
 		t.Fatal("Run() error = nil, want one: a directory is not the CLI")
 	}
 }
 
-func TestExecRunnerFallsBackToPath(t *testing.T) {
-	dir := t.TempDir()
-	name := "tailscale"
-	if os.PathSeparator == '\\' {
-		name += ".exe"
-	}
-	stand := filepath.Join(dir, name)
+// copyOfTestBinary plants a stand-in executable named tailscale.exe in dir.
+func copyOfTestBinary(t *testing.T, dir string) string {
+	t.Helper()
+	stand := filepath.Join(dir, "tailscale.exe")
 	// Any executable will do: resolution is what is under test, not the CLI.
 	body, err := os.ReadFile(os.Args[0])
 	if err != nil {
 		t.Fatalf("reading the test binary: %v", err)
 	}
 	if err := os.WriteFile(stand, body, 0o700); err != nil { //nolint:gosec // a throwaway copy in a temp dir
-		t.Fatalf("planting a stand-in on PATH: %v", err)
+		t.Fatalf("planting a stand-in: %v", err)
 	}
-	t.Setenv("PATH", dir)
+	return stand
+}
 
-	got, err := newExecRunner(filepath.Join(t.TempDir(), "nowhere.exe")).resolve()
+func TestExecRunnerFallsBackToProgramFiles(t *testing.T) {
+	stand := copyOfTestBinary(t, t.TempDir())
+	r := newExecRunner(filepath.Join(t.TempDir(), "nowhere.exe"))
+	r.fallbacks = func() []string { return []string{stand} }
+
+	got, err := r.resolve()
 	if err != nil {
 		t.Fatalf("resolve() error = %v", err)
 	}
-	if !strings.EqualFold(got, stand) {
-		t.Errorf("resolve() = %q, want the copy on PATH %q", got, stand)
+	if got != stand {
+		t.Errorf("resolve() = %q, want the fallback %q", got, stand)
+	}
+}
+
+func TestExecRunnerIgnoresAnExecutableOnPath(t *testing.T) {
+	dir := t.TempDir()
+	copyOfTestBinary(t, dir)
+	t.Setenv("PATH", dir)
+
+	r := noFallbacks(newExecRunner(filepath.Join(t.TempDir(), "nowhere.exe")))
+	if got, err := r.resolve(); err == nil {
+		t.Fatalf("resolve() = %q, want an error: PATH must not be searched", got)
+	}
+}
+
+func TestProgramFilesPathsAreAbsoluteAndNeedTheVariables(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("ProgramFiles", root)
+	t.Setenv("ProgramW6432", "")
+	t.Setenv("ProgramFiles(x86)", "")
+
+	got := programFilesPaths()
+	want := filepath.Join(root, "Tailscale", "tailscale.exe")
+	if len(got) != 1 || got[0] != want {
+		t.Errorf("programFilesPaths() = %q, want [%q]", got, want)
 	}
 }
 

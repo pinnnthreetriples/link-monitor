@@ -43,6 +43,88 @@ func TestSafeRelRefusesEveryWayOutOfTheFolder(t *testing.T) {
 	}
 }
 
+// Windows opens a device, not a file, for these names however they are cased,
+// whatever extension they carry and however many spaces or dots trail them.
+func TestSafeRelRefusesWindowsDeviceNames(t *testing.T) {
+	t.Parallel()
+
+	for _, rel := range []string{
+		"NUL", "nul", "Nul.txt", "sub/CON", "con.tar.gz", "PRN", "aux.log",
+		"COM1", "com9.txt", "COM0", "LPT1", "lpt9", "LPT0.dat",
+		"COM¹", "com².txt", "COM³", "LPT¹", "lpt²", "LPT³.x",
+		"CONIN$", "conout$", "CONIN$.txt",
+		"NUL .txt", "con  .txt",
+	} {
+		t.Run(rel, func(t *testing.T) {
+			t.Parallel()
+
+			if got, err := SafeRel(rel); !errors.Is(err, ErrUnsafeName) {
+				t.Fatalf("SafeRel(%q) = %q, %v; want ErrUnsafeName", rel, got, err)
+			}
+		})
+	}
+}
+
+// Names that merely contain or resemble a device name are ordinary files.
+func TestSafeRelAcceptsNamesThatOnlyLookLikeDevices(t *testing.T) {
+	t.Parallel()
+
+	for _, rel := range []string{
+		"console.txt", "null.txt", "nul-1", "COM10", "LPT10.txt", "COMX", "aux1", "a.nul", "my con.txt",
+		"sub/connect",
+	} {
+		t.Run(rel, func(t *testing.T) {
+			t.Parallel()
+
+			if _, err := SafeRel(rel); err != nil {
+				t.Fatalf("SafeRel(%q) = %v, want it accepted", rel, err)
+			}
+		})
+	}
+}
+
+// A right-to-left override makes "gpj.exe" display as "exe.jpg"; none of the
+// bidirectional controls has any business in a file name.
+func TestSafeRelRefusesBidirectionalControls(t *testing.T) {
+	t.Parallel()
+
+	for _, r := range []rune{
+		0x200e, 0x200f, 0x202a, 0x202b, 0x202c, 0x202d, 0x202e,
+		0x061c, 0x2066, 0x2067, 0x2068, 0x2069,
+	} {
+		rel := "invoice" + string(r) + "txt.exe"
+		if got, err := SafeRel(rel); !errors.Is(err, ErrUnsafeName) {
+			t.Errorf("SafeRel(%q) = %q, %v; want ErrUnsafeName", rel, got, err)
+		}
+	}
+	for _, rel := range []string{"\u202bx", "dir/\u2066y/z"} {
+		if _, err := SafeRel(rel); !errors.Is(err, ErrUnsafeName) {
+			t.Errorf("SafeRel(%q) accepted a bidi control", rel)
+		}
+	}
+	// The neighbours of those ranges are ordinary characters.
+	for _, r := range []rune{0x200d, 0x2010, 0x202f, 0x2065, 0x206a} {
+		if _, err := SafeRel("a" + string(r) + "b"); err != nil {
+			t.Errorf("SafeRel with U+%04X = %v, want it accepted", r, err)
+		}
+	}
+}
+
+// SafeComponent is the single-name rule other adapters borrow; it must not
+// accept a separator, which SafeRel would read as a deeper path.
+func TestSafeComponentRefusesSeparatorsAndAcceptsPlainNames(t *testing.T) {
+	t.Parallel()
+
+	for _, bad := range []string{"", ".", "..", "a/b", "a\b", "x:y", "NUL", "x.exe."} {
+		if err := SafeComponent(bad); !errors.Is(err, ErrUnsafeName) {
+			t.Errorf("SafeComponent(%q) = %v, want ErrUnsafeName", bad, err)
+		}
+	}
+	if err := SafeComponent("report (1).txt"); err != nil {
+		t.Errorf("SafeComponent(plain) = %v, want nil", err)
+	}
+}
+
 func TestSafeRelAcceptsTheNamesPeopleActuallyUse(t *testing.T) {
 	t.Parallel()
 

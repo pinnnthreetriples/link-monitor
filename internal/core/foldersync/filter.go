@@ -57,22 +57,22 @@ func SafeRel(rel string) (string, error) {
 		return "", fmt.Errorf("path %q: %w", rel, ErrUnsafeName)
 	}
 	for _, part := range strings.Split(clean, "/") {
-		if err := safeComponent(part); err != nil {
+		if err := SafeComponent(part); err != nil {
 			return "", fmt.Errorf("path %q: %w", rel, err)
 		}
 	}
 	return clean, nil
 }
 
-// safeComponent checks one component of a relative path.
-//
-// safeBase's "the name must be its own filepath.Base" test has no counterpart
-// here and needs none: splitting on '/' and refusing '\' outright is what
-// achieves the same thing for a path, and a component that has survived both
-// is already its own base name.
-func safeComponent(part string) error {
+// SafeComponent checks one component of a relative path, and is exported so
+// that an adapter which receives a single file name — a Taildrop inbox entry —
+// applies the very same rule rather than a second copy of it. A separator is
+// refused here too: a component is one name, never a deeper path.
+func SafeComponent(part string) error {
 	switch {
 	case part == "" || part == "." || part == "..":
+		return ErrUnsafeName
+	case strings.ContainsAny(part, `/\`):
 		return ErrUnsafeName
 	case strings.ContainsRune(part, ':'):
 		// A volume letter, and an NTFS alternate data stream with it.
@@ -81,7 +81,9 @@ func safeComponent(part string) error {
 		// Windows strips a trailing space or dot, so "notes.txt." addresses
 		// "notes.txt" — a different file from the one the name says.
 		return ErrUnsafeName
-	case strings.IndexFunc(part, isControl) >= 0:
+	case strings.IndexFunc(part, isControl) >= 0, strings.IndexFunc(part, isBidi) >= 0:
+		return ErrUnsafeName
+	case isDeviceName(part):
 		return ErrUnsafeName
 	default:
 		return nil
@@ -91,6 +93,44 @@ func safeComponent(part string) error {
 // isControl reports whether r is a control character, which no file name on
 // either machine may contain.
 func isControl(r rune) bool { return r < 0x20 || r == 0x7f }
+
+// isBidi reports whether r is a Unicode bidirectional control. A right-to-left
+// override (U+202E) makes a name ending in "gpj.exe" display as "exe.jpg", so
+// none of them belongs in a file name.
+func isBidi(r rune) bool {
+	return r == 0x061c || r == 0x200e || r == 0x200f ||
+		(r >= 0x202a && r <= 0x202e) ||
+		(r >= 0x2066 && r <= 0x2069)
+}
+
+// deviceNames are the names Windows resolves to a device whatever directory
+// they appear in. COM and LPT also take the digits 0-9 and the superscripts
+// 1-3, which are listed in [isDeviceName].
+var deviceNames = map[string]bool{
+	"CON": true, "PRN": true, "AUX": true, "NUL": true, "CONIN$": true, "CONOUT$": true,
+}
+
+// isDeviceName reports whether Windows would open a device rather than a file
+// for this component. Case does not matter, an extension does not help — the
+// part before the first dot is what is looked at — and spaces trailing that
+// part are stripped, so "nul .txt" is NUL as well. Writing to one is no
+// escape from the folder, but it fails or, for CON, writes to a console, and a
+// name that fails on every pass is a pass that always reports a failure.
+func isDeviceName(part string) bool {
+	stem, _, _ := strings.Cut(part, ".")
+	stem = strings.ToUpper(strings.TrimRight(stem, " "))
+	if deviceNames[stem] {
+		return true
+	}
+	for _, prefix := range []string{"COM", "LPT"} {
+		digit, found := strings.CutPrefix(stem, prefix)
+		if found && len([]rune(digit)) == 1 {
+			r := []rune(digit)[0]
+			return (r >= '0' && r <= '9') || r == '¹' || r == '²' || r == '³'
+		}
+	}
+	return false
+}
 
 // Excluded reports whether a relative path is one nobody wants synced. Every
 // component is tested, so a pattern naming a directory prunes its whole

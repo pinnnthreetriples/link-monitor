@@ -38,9 +38,9 @@ const (
 // UI to the browser, which is where this program's interface lived before it
 // had a window of its own. The returned stop is never nil, so the caller can
 // call it unconditionally.
-func startWindow(ctx context.Context, o options, uiURL string, notes *notices) (ui.Windower, func()) {
+func startWindow(ctx context.Context, o options, uiURL, token string, notes *notices) (ui.Windower, func()) {
 	log := slog.Default()
-	browser := browserFallback(ctx, uiURL, log)
+	browser := browserFallback(ctx, uiURL, token, log)
 	nothing := func() {}
 
 	declareDPI(log)
@@ -56,7 +56,7 @@ func startWindow(ctx context.Context, o options, uiURL string, notes *notices) (
 		return nil, nothing
 	}
 
-	w, err := window.New(newWindowConfig(ctx, uiURL, notes, log))
+	w, err := window.New(newWindowConfig(ctx, withToken(uiURL, token), notes, log))
 	if err != nil {
 		// New makes no native calls, so the only way it can fail is a
 		// configuration this program built wrong. That is a defect here rather
@@ -215,8 +215,8 @@ func externalLinks(ctx context.Context, log *slog.Logger) func(string) error {
 // browserFallback returns the function that opens the interface the old way:
 // the user's own browser at the loopback address. It is what «Открыть» falls
 // back to, and what the runtime-missing notification promises.
-func browserFallback(ctx context.Context, uiURL string, log *slog.Logger) func() {
-	opener := ui.NewSystemOpener()
+func browserFallback(ctx context.Context, uiURL, token string, log *slog.Logger) func() {
+	opener := tokenOpener{inner: ui.NewSystemOpener(), uiURL: uiURL, token: token}
 	return func() {
 		if ctx.Err() != nil {
 			return // the program is shutting down; there is nothing to open
@@ -225,6 +225,7 @@ func browserFallback(ctx context.Context, uiURL string, log *slog.Logger) func()
 		ctx, cancel := context.WithTimeout(ctx, noticeTimeout)
 		defer cancel()
 
+		// opener scrubs the token out of err, and uiURL is the plain address.
 		if err := opener.Open(ctx, uiURL); err != nil {
 			log.Error("opening the interface in the browser", "url", uiURL, "err", err)
 		}

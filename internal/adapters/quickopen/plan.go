@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // The SSH options the terminal logs in with. They are the decisions
@@ -123,6 +124,25 @@ func checkValue(what, value string) error {
 		if r < 0x20 || r == 0x7f {
 			return fmt.Errorf("%s %w: a control character", what, errUnsafeValue)
 		}
+	}
+	return nil
+}
+
+// errLooksLikeOption reports a value that ssh would read as one of its own
+// options or split into two arguments. Like [errUnsafeValue] it never carries
+// the value.
+var errLooksLikeOption = errors.New("could be read by ssh as an option")
+
+// checkOperand refuses a value that is about to become an argument of ssh and
+// that ssh could take for an option: one starting with `-`. A user name or an
+// address (token) is also refused if it holds white space, which no real one
+// does; a key path may legitimately hold spaces, so it is not.
+func checkOperand(what, value string, token bool) error {
+	if strings.HasPrefix(strings.TrimSpace(value), "-") {
+		return fmt.Errorf("%s %w: it starts with a dash", what, errLooksLikeOption)
+	}
+	if token && strings.IndexFunc(value, unicode.IsSpace) >= 0 {
+		return fmt.Errorf("%s %w: it holds white space", what, errLooksLikeOption)
 	}
 	return nil
 }

@@ -148,6 +148,7 @@ func (t *tunnel) confirm(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("building the whoami request to %s: %w", t.name, err)
 	}
+	req.Header.Set(localendpoint.TokenHeader, t.rec.Token)
 	resp, err := t.client.Do(req)
 	if err != nil {
 		return fmt.Errorf("asking %s's instance who it is: %w: %w", t.name, errNotThere, err)

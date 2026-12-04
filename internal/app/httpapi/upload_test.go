@@ -36,8 +36,8 @@ func TestFileUploadSendsSubmittedBytesToConfiguredPeer(t *testing.T) {
 	if err := m.Close(); err != nil {
 		t.Fatal(err)
 	}
-	h := New(Deps{Uploads: f, DefaultPeer: "work-pc"})
-	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8731/api/files/upload", &body)
+	h := newAPI(Deps{Uploads: f, DefaultPeer: "work-pc"})
+	req := authorize(httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8731/api/files/upload", &body))
 	req.Header.Set("Content-Type", m.FormDataContentType())
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, req)

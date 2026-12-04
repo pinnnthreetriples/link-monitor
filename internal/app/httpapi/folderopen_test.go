@@ -10,7 +10,7 @@ import (
 )
 
 func TestOpenSharedFolderWithoutConfiguration(t *testing.T) {
-	r := do(t, New(Deps{}), http.MethodPost, "/api/sync/open", "")
+	r := do(t, newAPI(Deps{}), http.MethodPost, "/api/sync/open", "")
 	if r.Code != http.StatusServiceUnavailable {
 		t.Fatalf("unconfigured folder returned %d, want 503", r.Code)
 	}
@@ -30,7 +30,7 @@ func (f *folderOpenFake) OpenSharedFolder(context.Context) error {
 
 func TestOpenSharedFolderUsesConfiguredAction(t *testing.T) {
 	f := &folderOpenFake{path: `C:\Shared`}
-	h := New(Deps{FolderOpener: f})
+	h := newAPI(Deps{FolderOpener: f})
 	r := do(t, h, http.MethodPost, "/api/sync/open", `{"path":"C:\\Other"}`)
 	if r.Code != http.StatusOK || f.calls != 1 {
 		t.Fatalf("open: status=%d calls=%d", r.Code, f.calls)
@@ -44,8 +44,8 @@ func TestOpenSharedFolderUsesConfiguredAction(t *testing.T) {
 
 func TestOpenSharedFolderRejectsForeignOriginAndGet(t *testing.T) {
 	f := &folderOpenFake{path: `C:\Shared`}
-	h := New(Deps{FolderOpener: f})
-	req := httptest.NewRequest(http.MethodPost, "/api/sync/open", nil)
+	h := newAPI(Deps{FolderOpener: f})
+	req := authorize(httptest.NewRequest(http.MethodPost, "/api/sync/open", nil))
 	req.Header.Set("Origin", "https://example.com")
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, req)

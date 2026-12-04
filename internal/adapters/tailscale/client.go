@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"net/netip"
 	"time"
 
@@ -105,6 +106,12 @@ type Client struct {
 	pingBackoff  time.Duration
 	pingTimeout  time.Duration
 	upTimeout    time.Duration
+
+	// log reports what is worth a line but not an error to the caller: a
+	// received file that could not be marked as downloaded. Never contents.
+	log *slog.Logger
+	// markWeb gives a received file the Mark of the Web; a seam for tests.
+	markWeb func(path string) error
 }
 
 // The Client must keep fitting the three methods of core.Probe it answers for.
@@ -129,6 +136,16 @@ func WithRunner(r Runner) Option { return func(c *Client) { c.runner = r } }
 // installs that are not in the default location.
 func WithExePath(path string) Option {
 	return func(c *Client) { c.runner = newExecRunner(path) }
+}
+
+// WithLogger sets where the adapter reports what it survived rather than
+// failed on. The default is slog.Default(). A nil logger is ignored.
+func WithLogger(l *slog.Logger) Option {
+	return func(c *Client) {
+		if l != nil {
+			c.log = l
+		}
+	}
 }
 
 // WithPingPolicy sets how many pings [Client.PeerReachable] sends before it
@@ -175,6 +192,8 @@ func New(opts ...Option) *Client {
 		pingBackoff:  defaultPingBackoff,
 		pingTimeout:  defaultPingTimeout,
 		upTimeout:    defaultUpTimeout,
+		log:          slog.Default(),
+		markWeb:      markFromInternet,
 	}
 	for _, opt := range opts {
 		opt(c)

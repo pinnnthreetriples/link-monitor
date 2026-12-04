@@ -4,13 +4,18 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"os"
+	"time"
 
 	"github.com/pinnnthreetriples/link-monitor/internal/app"
 	"github.com/pinnnthreetriples/link-monitor/internal/core/clipshare"
 )
 
-// One request body at a time bounds memory even when many local clients post images.
-var clipImageSlot = make(chan struct{}, 1)
+// clipImageReadTimeout is how long one image body may take to arrive. A PNG of
+// the largest size the peer sends is a few megabytes through an SSH tunnel, so a
+// minute is generous; it exists so a client that announces a body and stops
+// sending cannot hold the single slot below until the connection dies.
+const clipImageReadTimeout = 60 * time.Second
 
 func (s *server) handleClipImage(w http.ResponseWriter, r *http.Request) {
 	receiver, ok := s.deps.Clip.(interface{ ReceiveImage([]byte) error })
@@ -23,20 +28,18 @@ func (s *server) handleClipImage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	select {
-	case clipImageSlot <- struct{}{}:
-		defer func() { <-clipImageSlot }()
+	case s.imageSlot <- struct{}{}:
+		defer func() { <-s.imageSlot }()
 	default:
 		writeError(w, http.StatusTooManyRequests, "Предыдущее изображение ещё принимается.")
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, clipshare.MaxImageBytes)
-	text, err := io.ReadAll(r.Body)
-	defer clipshare.Zero(text)
-	if err != nil {
-		writeError(w, http.StatusRequestEntityTooLarge, msgClipArrivedTooBig)
+	body, ok := s.readImageBody(w, r)
+	defer clipshare.Zero(body)
+	if !ok {
 		return
 	}
-	switch err = receiver.ReceiveImage(text); {
+	switch err := receiver.ReceiveImage(body); {
 	case err == nil:
 		writeJSON(w, http.StatusOK, okMessage{OK: true, Message: msgClipReceived})
 	case errors.Is(err, app.ErrClipOff), errors.Is(err, app.ErrClipUnavailable):
@@ -46,4 +49,29 @@ func (s *server) handleClipImage(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeError(w, http.StatusBadRequest, "Изображение повреждено или формат не поддерживается.")
 	}
+}
+
+// readImageBody reads the PNG within the route's time and size limits. It
+// reports whether it succeeded, having already answered the client when not.
+func (s *server) readImageBody(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
+	// No server-wide read timeout is set (the upload route needs minutes), so
+	// this route bounds its own body. A writer that cannot take a deadline — a
+	// test recorder — has no socket to stall, so ErrNotSupported is not a fault.
+	rc := http.NewResponseController(w)
+	if err := rc.SetReadDeadline(time.Now().Add(s.imageTimeout)); err != nil &&
+		!errors.Is(err, http.ErrNotSupported) {
+		writeError(w, http.StatusInternalServerError, msgClipArrivedStalled)
+		return nil, false
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, clipshare.MaxImageBytes)
+	body, err := io.ReadAll(r.Body)
+	switch {
+	case errors.Is(err, os.ErrDeadlineExceeded):
+		writeError(w, http.StatusRequestTimeout, msgClipArrivedStalled)
+		return body, false
+	case err != nil:
+		writeError(w, http.StatusRequestEntityTooLarge, msgClipArrivedTooBig)
+		return body, false
+	}
+	return body, true
 }

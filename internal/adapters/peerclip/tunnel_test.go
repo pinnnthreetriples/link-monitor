@@ -36,6 +36,9 @@ func newLiveInbox(t *testing.T) *liveInbox {
 	in := &liveInbox{}
 	in.status.Store(http.StatusOK)
 	in.server = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !authorized(w, r) {
+			return
+		}
 		if r.URL.Path == "/"+whoamiPath {
 			in.whoamis.Add(1)
 			_, _ = fmt.Fprintf(w, `{"pid":%d}`, peerPID)

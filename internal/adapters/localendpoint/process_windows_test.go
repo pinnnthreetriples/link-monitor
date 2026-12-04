@@ -93,7 +93,7 @@ func TestTheWholeMechanismAgainstThisMachine(t *testing.T) {
 	path := filepath.Join(t.TempDir(), dirName, fileName)
 	d := realDeps()
 
-	remove, err := publish(d, path, os.Getpid(), "http://127.0.0.1:52341/")
+	remove, err := publish(d, path, os.Getpid(), "http://127.0.0.1:52341/", testToken)
 	if err != nil {
 		t.Fatalf("publish() = %v, want a record", err)
 	}
@@ -138,7 +138,7 @@ func TestTheWholeMechanismAgainstThisMachine(t *testing.T) {
 func TestTheExportedPairAgreeAboutWhereTheRecordLives(t *testing.T) {
 	t.Setenv("LOCALAPPDATA", t.TempDir())
 
-	remove, err := Publish("http://127.0.0.1:52341/")
+	remove, err := Publish("http://127.0.0.1:52341/", testToken)
 	if err != nil {
 		t.Fatalf("Publish() = %v, want a record", err)
 	}
@@ -152,7 +152,7 @@ func TestTheExportedPairAgreeAboutWhereTheRecordLives(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Find() = %v, want the record Publish just wrote", err)
 	}
-	if rec.PID != os.Getpid() || rec.BaseURL != "http://127.0.0.1:52341/" {
+	if rec.PID != os.Getpid() || rec.BaseURL != "http://127.0.0.1:52341/" || rec.Token != testToken {
 		t.Errorf("Find() = %+v, want this process and the address published", rec)
 	}
 }
@@ -163,7 +163,7 @@ func TestTheExportedPairAgreeAboutWhereTheRecordLives(t *testing.T) {
 func TestTheExportedPairRefuseAMachineWithNoLocalAppData(t *testing.T) {
 	t.Setenv("LOCALAPPDATA", "")
 
-	if _, err := Publish("http://127.0.0.1:52341/"); !errors.Is(err, errNoLocalAppData) {
+	if _, err := Publish("http://127.0.0.1:52341/", testToken); !errors.Is(err, errNoLocalAppData) {
 		t.Errorf("Publish() = %v, want errNoLocalAppData", err)
 	}
 	_, err := Find()

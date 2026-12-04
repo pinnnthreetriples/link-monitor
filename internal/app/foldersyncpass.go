@@ -4,12 +4,21 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"hash"
 	"io"
 
 	"github.com/pinnnthreetriples/link-monitor/internal/core/foldersync"
 )
+
+// errOverrun means a file held more bytes than the length it was listed with.
+// The listing is what the size cap and the disk-space expectation were checked
+// against, so a stream that outruns it is a file the cap never saw; it is
+// refused rather than read to its end, however long that is. It is wrapped
+// with errBusy because a file still being written is the common cause: the
+// copy is skipped this round, not counted as a failure.
+var errOverrun = errors.New("the file held more bytes than it was listed with")
 
 // passResult is what one sweep achieved.
 type passResult struct {
@@ -292,8 +301,14 @@ func copyThrough(
 	// matter — the same reasoning internal/adapters/tailscale states.
 	defer func() { _ = body.Close() }()
 
-	if _, err := io.Copy(w, io.TeeReader(body, sum)); err != nil {
+	// One byte more than the listed length is enough to know the file is
+	// longer than it said, and is as far as a peer that never stops gets.
+	n, err := io.Copy(w, io.TeeReader(io.LimitReader(body, before.Size+1), sum))
+	if err != nil {
 		return foldersync.State{}, fmt.Errorf("reading %s: %w", rel, err)
+	}
+	if n > before.Size {
+		return foldersync.State{}, fmt.Errorf("%s: %w: %w", rel, errBusy, errOverrun)
 	}
 	after, err := from.Stat(ctx, rel)
 	if err != nil {

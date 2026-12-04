@@ -32,9 +32,10 @@ type execRunner struct{}
 
 // run is the one place in this package that starts a process.
 //
-// name is never a variable in practice: all three callers get it from
-// openCommand or toastCommand, which return the literals "rundll32.exe" and
-// "powershell.exe". What varies is argv, and the callers validate it before
+// name is never caller-chosen: all three callers get it from openCommand or
+// toastCommand, which return rundll32.exe and powershell.exe by absolute path
+// under the System32 directory, never a bare name a PATH entry could shadow.
+// What varies is argv, and the callers validate it before
 // they get here — [SystemOpener.Open] through checkLoopbackURL (http or https,
 // host on the loopback), [ExternalOpener.Open] through webURLHost (http or
 // https only, so no `file:`, `javascript:` or `ms-settings:` ever reaches

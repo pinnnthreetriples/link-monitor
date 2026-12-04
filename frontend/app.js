@@ -220,7 +220,7 @@
     if (!window.EventSource) { startPolling(); return; }
 
     try {
-      es = new EventSource('/api/events');
+      es = new EventSource(LM.eventsURL('/api/events'));
     } catch (e) {
       startPolling();
       return;

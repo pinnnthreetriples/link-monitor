@@ -222,3 +222,56 @@ func TestAValueACommandLineWouldReadAgainIsRefused(t *testing.T) {
 		})
 	}
 }
+
+func TestAValueSshCouldReadAsAnOptionIsRefused(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name  string
+		value string
+		token bool
+		ok    bool
+	}{
+		{name: "a user name", value: "user", token: true, ok: true},
+		{name: "an address", value: "100.127.188.87", token: true, ok: true},
+		{name: "a key path with a space", value: `C:\my keys\id`, ok: true},
+		{name: "a user that is an option", value: "-oProxyCommand=calc", token: true},
+		{name: "an address that is an option", value: "-J", token: true},
+		{name: "a key path that is an option", value: "-F"},
+		{name: "a dash after leading blanks", value: " -x", token: true},
+		{name: "a user with a space", value: "a b", token: true},
+		{name: "an address with a tab", value: "1.2.3.4	5", token: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			err := checkOperand("the field", tc.value, tc.token)
+			if tc.ok {
+				if err != nil {
+					t.Fatalf("checkOperand refused %q: %v", tc.value, err)
+				}
+				return
+			}
+			if !errors.Is(err, errLooksLikeOption) {
+				t.Fatalf("checkOperand(%q) error = %v, want errLooksLikeOption", tc.value, err)
+			}
+			if strings.Contains(err.Error(), strings.TrimSpace(tc.value)) {
+				t.Errorf("the error repeats the value it was refusing: %v", err)
+			}
+		})
+	}
+}
+
+func TestNewRefusesAConfigurationThatLooksLikeSshOptions(t *testing.T) {
+	t.Parallel()
+
+	for _, cfg := range []Config{
+		{PeerUser: "-oProxyCommand=x", PeerAddr: "100.127.188.87", KeyPath: `C:\k`},
+		{PeerUser: "user", PeerAddr: "-J", KeyPath: `C:\k`},
+		{PeerUser: "user", PeerAddr: "100.127.188.87", KeyPath: "-F"},
+	} {
+		if _, err := New(cfg, nil); !errors.Is(err, errLooksLikeOption) {
+			t.Errorf("New(%+v) error = %v, want errLooksLikeOption", cfg, err)
+		}
+	}
+}

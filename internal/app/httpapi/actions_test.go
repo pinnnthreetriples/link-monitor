@@ -12,7 +12,7 @@ func TestFilesSendUsesTheDefaultPeerWhenNoneIsNamed(t *testing.T) {
 	t.Parallel()
 
 	files := &fakeFiles{}
-	h := New(Deps{Files: files, DefaultPeer: "win-sttm11d02rd"})
+	h := newAPI(Deps{Files: files, DefaultPeer: "win-sttm11d02rd"})
 
 	rec := do(t, h, http.MethodPost, "/api/files/send", `{"path":"C:\\tmp\\отчёт.pdf"}`)
 	if rec.Code != http.StatusOK {
@@ -31,18 +31,18 @@ func TestFilesSendUsesTheDefaultPeerWhenNoneIsNamed(t *testing.T) {
 func TestFilesSendRejectsWhatItCannotActuponAndReportsFailures(t *testing.T) {
 	t.Parallel()
 
-	h := New(Deps{Files: &fakeFiles{}, DefaultPeer: "peer"})
+	h := newAPI(Deps{Files: &fakeFiles{}, DefaultPeer: "peer"})
 	if rec := do(t, h, http.MethodPost, "/api/files/send", `{"path":""}`); rec.Code != http.StatusBadRequest {
 		t.Errorf("empty path code = %d", rec.Code)
 	}
 
-	noPeer := New(Deps{Files: &fakeFiles{}})
+	noPeer := newAPI(Deps{Files: &fakeFiles{}})
 	rec := do(t, noPeer, http.MethodPost, "/api/files/send", `{"path":"C:\\a.bin"}`)
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("no peer code = %d", rec.Code)
 	}
 
-	failing := New(Deps{Files: &fakeFiles{sendErr: errBoom}, DefaultPeer: "peer"})
+	failing := newAPI(Deps{Files: &fakeFiles{sendErr: errBoom}, DefaultPeer: "peer"})
 	rec = do(t, failing, http.MethodPost, "/api/files/send", `{"path":"C:\\a.bin"}`)
 	if rec.Code != http.StatusBadGateway {
 		t.Errorf("failed send code = %d", rec.Code)
@@ -53,7 +53,7 @@ func TestFilesSendRejectsWhatItCannotActuponAndReportsFailures(t *testing.T) {
 		t.Errorf("response = %+v", got)
 	}
 
-	none := New(Deps{DefaultPeer: "peer"})
+	none := newAPI(Deps{DefaultPeer: "peer"})
 	rec = do(t, none, http.MethodPost, "/api/files/send", `{"path":"C:\\a.bin"}`)
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Errorf("no file service code = %d", rec.Code)
@@ -68,7 +68,7 @@ func TestFilesSendRejectsWhatItCannotActuponAndReportsFailures(t *testing.T) {
 func TestFilesReceiveDrainsTheInbox(t *testing.T) {
 	t.Parallel()
 
-	h := New(Deps{Files: &fakeFiles{received: []string{`C:\in\а.txt`, `C:\in\b.txt`}}})
+	h := newAPI(Deps{Files: &fakeFiles{received: []string{`C:\in\а.txt`, `C:\in\b.txt`}}})
 	rec := do(t, h, http.MethodPost, "/api/files/receive", "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("code = %d", rec.Code)
@@ -92,12 +92,12 @@ func TestFilesReceiveOnAnEmptyInboxAndOnFailure(t *testing.T) {
 	t.Parallel()
 
 	var got receiveResponse
-	decode(t, do(t, New(Deps{Files: &fakeFiles{}}), http.MethodPost, "/api/files/receive", ""), &got)
+	decode(t, do(t, newAPI(Deps{Files: &fakeFiles{}}), http.MethodPost, "/api/files/receive", ""), &got)
 	if !got.OK || len(got.Files) != 0 || got.Message != msgReceiveEmpty {
 		t.Errorf("empty inbox response = %+v", got)
 	}
 
-	failing := New(Deps{Files: &fakeFiles{received: []string{`C:\in\a.txt`}, receiveErr: errBoom}})
+	failing := newAPI(Deps{Files: &fakeFiles{received: []string{`C:\in\a.txt`}, receiveErr: errBoom}})
 	rec := do(t, failing, http.MethodPost, "/api/files/receive", "")
 	if rec.Code != http.StatusBadGateway {
 		t.Errorf("code = %d", rec.Code)
@@ -107,7 +107,7 @@ func TestFilesReceiveOnAnEmptyInboxAndOnFailure(t *testing.T) {
 		t.Errorf("a file that landed before the error was dropped: %+v", got)
 	}
 
-	rec = do(t, New(Deps{}), http.MethodPost, "/api/files/receive", "")
+	rec = do(t, newAPI(Deps{}), http.MethodPost, "/api/files/receive", "")
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Errorf("no file service code = %d", rec.Code)
 	}
@@ -117,7 +117,7 @@ func TestFilesListRendersRecentTransfers(t *testing.T) {
 	t.Parallel()
 
 	at := time.Date(2026, 9, 7, 11, 0, 0, 0, time.UTC)
-	h := New(Deps{Files: &fakeFiles{items: []app.Transfer{
+	h := newAPI(Deps{Files: &fakeFiles{items: []app.Transfer{
 		{Name: "отчёт.pdf", Size: 2_411_724, At: at, Dir: app.TransferTo, State: app.TransferOK, Pct: 100},
 		{Name: "a.bin", Size: 512, At: at, Dir: app.TransferFrom, State: app.TransferErr, Pct: 30},
 	}}})
@@ -137,7 +137,7 @@ func TestFilesListRendersRecentTransfers(t *testing.T) {
 		t.Errorf("At = %q", got.Transfers[0].At)
 	}
 
-	decode(t, do(t, New(Deps{}), http.MethodGet, "/api/files", ""), &got)
+	decode(t, do(t, newAPI(Deps{}), http.MethodGet, "/api/files", ""), &got)
 	if got.Transfers == nil || len(got.Transfers) != 0 {
 		t.Errorf("without a file service the list must be empty, got %v", got.Transfers)
 	}
@@ -150,7 +150,7 @@ func TestForwardStartOpensATunnel(t *testing.T) {
 		ID: "fwd-1", LocalPort: 13389, RemoteHost: "100.127.188.87", RemotePort: 3389,
 		Addr: "127.0.0.1:13389",
 	}}
-	h := New(Deps{Forwards: fwd})
+	h := newAPI(Deps{Forwards: fwd})
 
 	body := `{"localPort":13389,"remoteHost":"100.127.188.87","remotePort":3389}`
 	rec := do(t, h, http.MethodPost, "/api/forward", body)
@@ -171,7 +171,7 @@ func TestForwardStartOpensATunnel(t *testing.T) {
 func TestForwardStartRejectsBadRequests(t *testing.T) {
 	t.Parallel()
 
-	h := New(Deps{Forwards: &fakeForwards{}})
+	h := newAPI(Deps{Forwards: &fakeForwards{}})
 	cases := []struct {
 		name string
 		body string
@@ -189,12 +189,12 @@ func TestForwardStartRejectsBadRequests(t *testing.T) {
 		}
 	}
 
-	failing := New(Deps{Forwards: &fakeForwards{startErr: errBoom}})
+	failing := newAPI(Deps{Forwards: &fakeForwards{startErr: errBoom}})
 	body := `{"localPort":0,"remoteHost":"p","remotePort":22}`
 	if rec := do(t, failing, http.MethodPost, "/api/forward", body); rec.Code != http.StatusBadGateway {
 		t.Errorf("failed start code = %d", rec.Code)
 	}
-	rec := do(t, New(Deps{}), http.MethodPost, "/api/forward", body)
+	rec := do(t, newAPI(Deps{}), http.MethodPost, "/api/forward", body)
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Errorf("no forward service code = %d", rec.Code)
 	}
@@ -204,7 +204,7 @@ func TestForwardStopClosesATunnel(t *testing.T) {
 	t.Parallel()
 
 	fwd := &fakeForwards{}
-	rec := do(t, New(Deps{Forwards: fwd}), http.MethodDelete, "/api/forward", `{"id":"fwd-1"}`)
+	rec := do(t, newAPI(Deps{Forwards: fwd}), http.MethodDelete, "/api/forward", `{"id":"fwd-1"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("code = %d", rec.Code)
 	}
@@ -218,7 +218,7 @@ func TestForwardStopClosesATunnel(t *testing.T) {
 func TestForwardStopHandlesTheAwkwardCases(t *testing.T) {
 	t.Parallel()
 
-	h := New(Deps{Forwards: &fakeForwards{}})
+	h := newAPI(Deps{Forwards: &fakeForwards{}})
 	if rec := do(t, h, http.MethodDelete, "/api/forward", `{"id":""}`); rec.Code != http.StatusBadRequest {
 		t.Errorf("empty id code = %d", rec.Code)
 	}
@@ -226,7 +226,7 @@ func TestForwardStopHandlesTheAwkwardCases(t *testing.T) {
 		t.Errorf("bad JSON code = %d", rec.Code)
 	}
 
-	missing := New(Deps{Forwards: &fakeForwards{stopErr: app.ErrForwardNotFound}})
+	missing := newAPI(Deps{Forwards: &fakeForwards{stopErr: app.ErrForwardNotFound}})
 	rec := do(t, missing, http.MethodDelete, "/api/forward", `{"id":"fwd-9"}`)
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("unknown id code = %d", rec.Code)
@@ -234,7 +234,7 @@ func TestForwardStopHandlesTheAwkwardCases(t *testing.T) {
 
 	// A socket that complained on the way out still counts as stopped: it is out
 	// of the registry either way, and the user is told what actually happened.
-	noisy := New(Deps{Forwards: &fakeForwards{stopErr: errBoom}})
+	noisy := newAPI(Deps{Forwards: &fakeForwards{stopErr: errBoom}})
 	rec = do(t, noisy, http.MethodDelete, "/api/forward", `{"id":"fwd-1"}`)
 	var got okMessage
 	decode(t, rec, &got)
@@ -242,7 +242,7 @@ func TestForwardStopHandlesTheAwkwardCases(t *testing.T) {
 		t.Errorf("code %d, response %+v", rec.Code, got)
 	}
 
-	rec = do(t, New(Deps{}), http.MethodDelete, "/api/forward", `{"id":"fwd-1"}`)
+	rec = do(t, newAPI(Deps{}), http.MethodDelete, "/api/forward", `{"id":"fwd-1"}`)
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Errorf("no forward service code = %d", rec.Code)
 	}
@@ -251,7 +251,7 @@ func TestForwardStopHandlesTheAwkwardCases(t *testing.T) {
 func TestForwardListRendersTheLiveTunnels(t *testing.T) {
 	t.Parallel()
 
-	h := New(Deps{Forwards: &fakeForwards{items: []app.Forward{
+	h := newAPI(Deps{Forwards: &fakeForwards{items: []app.Forward{
 		{ID: "fwd-1", LocalPort: 13389, RemoteHost: "100.127.188.87", RemotePort: 3389},
 	}}})
 
@@ -261,7 +261,7 @@ func TestForwardListRendersTheLiveTunnels(t *testing.T) {
 		t.Errorf("forwards = %+v", got.Forwards)
 	}
 
-	decode(t, do(t, New(Deps{}), http.MethodGet, "/api/forward", ""), &got)
+	decode(t, do(t, newAPI(Deps{}), http.MethodGet, "/api/forward", ""), &got)
 	if got.Forwards == nil || len(got.Forwards) != 0 {
 		t.Errorf("without a forward service the list must be empty, got %v", got.Forwards)
 	}
@@ -271,7 +271,7 @@ func TestServePublishesAPortToTheTailnet(t *testing.T) {
 	t.Parallel()
 
 	fwd := &fakeForwards{url: "https://workspace-claude-pc.tail1234.ts.net/"}
-	rec := do(t, New(Deps{Forwards: fwd}), http.MethodPost, "/api/serve", `{"port":8080}`)
+	rec := do(t, newAPI(Deps{Forwards: fwd}), http.MethodPost, "/api/serve", `{"port":8080}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("code = %d", rec.Code)
 	}
@@ -285,18 +285,18 @@ func TestServePublishesAPortToTheTailnet(t *testing.T) {
 func TestServeRejectsBadPortsAndReportsFailures(t *testing.T) {
 	t.Parallel()
 
-	h := New(Deps{Forwards: &fakeForwards{}})
+	h := newAPI(Deps{Forwards: &fakeForwards{}})
 	for _, body := range []string{`{"port":0}`, `{"port":70000}`, `{`} {
 		if rec := do(t, h, http.MethodPost, "/api/serve", body); rec.Code != http.StatusBadRequest {
 			t.Errorf("%s: code = %d", body, rec.Code)
 		}
 	}
 
-	failing := New(Deps{Forwards: &fakeForwards{serveErr: errBoom}})
+	failing := newAPI(Deps{Forwards: &fakeForwards{serveErr: errBoom}})
 	if rec := do(t, failing, http.MethodPost, "/api/serve", `{"port":8080}`); rec.Code != http.StatusBadGateway {
 		t.Errorf("failed serve code = %d", rec.Code)
 	}
-	rec := do(t, New(Deps{}), http.MethodPost, "/api/serve", `{"port":8080}`)
+	rec := do(t, newAPI(Deps{}), http.MethodPost, "/api/serve", `{"port":8080}`)
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Errorf("no forward service code = %d", rec.Code)
 	}

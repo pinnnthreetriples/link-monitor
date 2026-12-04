@@ -19,10 +19,11 @@ func TestEventsStreamsTheCurrentStatusThenEveryChange(t *testing.T) {
 
 	src := newFakeStatus()
 	src.latest, src.hasLatest = sampleResult(), true
-	h := New(Deps{Status: src})
+	h := newAPI(Deps{Status: src})
 
 	ctx, cancel := context.WithCancel(context.Background())
 	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8731/api/events", nil).WithContext(ctx)
+	authorize(req)
 	rec := httptest.NewRecorder()
 
 	done := make(chan struct{})
@@ -62,9 +63,9 @@ func TestEventsStopsWhenThePollerStops(t *testing.T) {
 	t.Parallel()
 
 	src := newFakeStatus()
-	h := New(Deps{Status: src})
+	h := newAPI(Deps{Status: src})
 
-	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8731/api/events", nil)
+	req := authorize(httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8731/api/events", nil))
 	rec := httptest.NewRecorder()
 
 	done := make(chan struct{})
@@ -89,7 +90,7 @@ func TestEventsOverARealConnection(t *testing.T) {
 
 	src := newFakeStatus()
 	src.latest, src.hasLatest = sampleResult(), true
-	srv := httptest.NewServer(New(Deps{Status: src}))
+	srv := httptest.NewServer(newAPI(Deps{Status: src}))
 	defer srv.Close()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -98,6 +99,7 @@ func TestEventsOverARealConnection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("building the request: %v", err)
 	}
+	authorize(req)
 	resp, err := srv.Client().Do(req)
 	if err != nil {
 		t.Fatalf("opening the stream: %v", err)
@@ -124,14 +126,14 @@ func TestEventsOverARealConnection(t *testing.T) {
 func TestEventsWithoutAPollerOrAFlusher(t *testing.T) {
 	t.Parallel()
 
-	rec := do(t, New(Deps{}), http.MethodGet, "/api/events", "")
+	rec := do(t, newAPI(Deps{}), http.MethodGet, "/api/events", "")
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Errorf("no poller code = %d", rec.Code)
 	}
 
-	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8731/api/events", nil)
+	req := authorize(httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8731/api/events", nil))
 	plain := httptest.NewRecorder()
-	New(Deps{Status: newFakeStatus()}).ServeHTTP(noFlusher{plain}, req)
+	newAPI(Deps{Status: newFakeStatus()}).ServeHTTP(noFlusher{plain}, req)
 	if plain.Code != http.StatusInternalServerError {
 		t.Errorf("no flusher code = %d", plain.Code)
 	}

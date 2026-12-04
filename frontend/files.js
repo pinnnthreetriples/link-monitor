@@ -206,7 +206,7 @@
   function upload(file, peer) {
     var form = new FormData();
     form.append('file', file, file.name);
-    return fetch('/api/files/upload?peer=' + encodeURIComponent(peer), {
+    return LM.fetch('/api/files/upload?peer=' + encodeURIComponent(peer), {
       method: 'POST', body: form, credentials: 'same-origin'
     }).then(function (response) {
       return response.json().then(function (body) {

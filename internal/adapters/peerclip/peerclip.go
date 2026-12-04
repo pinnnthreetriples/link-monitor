@@ -232,6 +232,7 @@ func (p *Peer) post(ctx context.Context, t *tunnel, text []byte) error {
 		return fmt.Errorf("building the request to %s: %w", p.name, err)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(localendpoint.TokenHeader, t.rec.Token)
 
 	resp, err := t.client.Do(req)
 	if err != nil {

@@ -23,6 +23,50 @@
   }
   ApiError.prototype = Object.create(Error.prototype);
 
+  /* The API wants the per-run token on every request. The program opens this
+     page at /#t=<token>: a fragment is never sent to a server, so only this
+     script sees it. It is read once, kept in memory and in sessionStorage (so a
+     reload of the window still has it), and the fragment is taken off the
+     address at once so it is not left in the address bar or in history. Any
+     other fragment — the tab name — is put back. */
+  var TOKEN_KEY = 'lm-token';
+  var token = '';
+
+  function takeToken() {
+    var rest = [];
+    try {
+      location.hash.replace(/^#/, '').split('&').forEach(function (part) {
+        if (part.indexOf('t=') === 0) { token = part.slice(2); }
+        else if (part) { rest.push(part); }
+      });
+    } catch (e) { /* no location to read: the stored one, if any, is used */ }
+    try {
+      if (token) { sessionStorage.setItem(TOKEN_KEY, token); }
+      else { token = sessionStorage.getItem(TOKEN_KEY) || ''; }
+    } catch (e) { /* storage may be refused; the in-memory copy still works */ }
+    try {
+      if (location.hash.indexOf('t=') >= 0) {
+        history.replaceState(null, '', location.pathname + location.search +
+          (rest.length ? '#' + rest.join('&') : ''));
+      }
+    } catch (e) { /* file:// and friends may refuse */ }
+  }
+  takeToken();
+
+  // fetch() with the token header added; every request to /api goes through it.
+  function apiFetch(path, opts) {
+    opts = opts || {};
+    var headers = new Headers(opts.headers || {});
+    if (token) { headers.set('X-LinkMonitor-Token', token); }
+    opts.headers = headers;
+    return fetch(path, opts);
+  }
+
+  // EventSource cannot set a header, so the stream carries the token in its URL.
+  function eventsURL(path) {
+    return token ? path + '?token=' + encodeURIComponent(token) : path;
+  }
+
   var offline = false;
 
   function setOffline(state, text) {
@@ -40,7 +84,7 @@
       opts.headers['Content-Type'] = 'application/json';
       opts.body = JSON.stringify(body);
     }
-    return fetch(path, opts).then(function (res) {
+    return apiFetch(path, opts).then(function (res) {
       setOffline(false);
       return res.text().then(function (text) {
         var data = null;
@@ -76,6 +120,8 @@
   }
 
   LM.api = api;
+  LM.fetch = apiFetch;
+  LM.eventsURL = eventsURL;
   LM.errText = errText;
   LM.showMsg = showMsg;
   // The live stream in app.js clears and raises the same banner this file owns.

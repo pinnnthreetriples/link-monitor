@@ -103,12 +103,19 @@ func New(cfg Config, logger *slog.Logger) (*Actions, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	for _, field := range []struct{ what, value string }{
-		{"the peer's user name", cfg.PeerUser},
-		{"the peer's address", cfg.PeerAddr},
-		{"the SSH key", cfg.KeyPath},
+	for _, field := range []struct {
+		what, value string
+		token       bool
+	}{
+		{"the peer's user name", cfg.PeerUser, true},
+		{"the peer's address", cfg.PeerAddr, true},
+		{"the SSH key", cfg.KeyPath, false},
 	} {
-		if err := checkValue(field.what, field.value); err != nil {
+		err := checkValue(field.what, field.value)
+		if err == nil {
+			err = checkOperand(field.what, field.value, field.token)
+		}
+		if err != nil {
 			return nil, fmt.Errorf("the quick actions cannot be offered: %w", err)
 		}
 	}

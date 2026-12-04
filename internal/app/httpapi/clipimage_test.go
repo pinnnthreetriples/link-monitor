@@ -18,7 +18,7 @@ func (f *imageClipService) ReceiveImage([]byte) error { f.images++; return nil }
 
 func TestImageRouteRequiresPNGAndHonorsOriginAndPause(t *testing.T) {
 	f := &imageClipService{fakeClip: fakeClip{status: app.ClipStatus{On: true}}}
-	h := New(Deps{Clip: f})
+	h := newAPI(Deps{Clip: f})
 	for _, tc := range []struct {
 		mime, origin string
 		want         int
@@ -29,6 +29,7 @@ func TestImageRouteRequiresPNGAndHonorsOriginAndPause(t *testing.T) {
 	} {
 		r := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8731/api/clip/image",
 			strings.NewReader("synthetic bytes"))
+		authorize(r)
 		r.Header.Set("Content-Type", tc.mime)
 		r.Header.Set("Origin", tc.origin)
 		w := httptest.NewRecorder()
@@ -43,6 +44,7 @@ func TestImageRouteRequiresPNGAndHonorsOriginAndPause(t *testing.T) {
 	f.status.On = false
 	r := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8731/api/clip/image",
 		strings.NewReader("synthetic bytes"))
+	authorize(r)
 	r.Header.Set("Content-Type", "image/png")
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)

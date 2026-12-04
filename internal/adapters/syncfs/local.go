@@ -2,6 +2,7 @@ package syncfs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -156,7 +157,40 @@ func (t *LocalTree) abs(rel string) (string, error) {
 	if !within(t.root, full) {
 		return "", fmt.Errorf("%q leaves %s: %w", rel, t.name, foldersync.ErrUnsafeName)
 	}
+	if err := t.refuseLinks(rel, clean); err != nil {
+		return "", err
+	}
 	return full, nil
+}
+
+// refuseLinks walks the components of clean that already exist under the root
+// and refuses the path if any of them is a symbolic link, a junction or any
+// other reparse point.
+//
+// within is a textual check: "sub/x" is under the root whatever "sub" turns out
+// to be, and a junction at root\sub pointing at C:\elsewhere would carry a
+// write there. Scan already refuses to follow such an entry — it lists only
+// what is a regular file or a folder — and this is the same test applied to
+// the path a peer names, so that the two cannot disagree about what is inside
+// the shared folder. The root itself is the user's own choice and is not
+// examined; a component that does not exist yet cannot be a link, and ends the
+// walk.
+func (t *LocalTree) refuseLinks(rel, clean string) error {
+	current := t.root
+	for _, part := range strings.Split(clean, "/") {
+		current = filepath.Join(current, part)
+		info, err := os.Lstat(current)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("looking at %s on %s: %w", rel, t.name, err)
+		}
+		if info.Mode()&(fs.ModeSymlink|fs.ModeIrregular) != 0 {
+			return fmt.Errorf("%q passes through a link on %s: %w", rel, t.name, foldersync.ErrUnsafeName)
+		}
+	}
+	return nil
 }
 
 // localPublisher is the filesystem half of [publisher].

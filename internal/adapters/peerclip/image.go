@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/pinnnthreetriples/link-monitor/internal/adapters/localendpoint"
 	"github.com/pinnnthreetriples/link-monitor/internal/core/clipshare"
 )
 
@@ -29,6 +30,7 @@ func (p *Peer) postImage(ctx context.Context, t *tunnel, image []byte) error {
 		return fmt.Errorf("building image request to %s: %w", p.name, err)
 	}
 	req.Header.Set("Content-Type", "image/png")
+	req.Header.Set(localendpoint.TokenHeader, t.rec.Token)
 	resp, err := t.client.Do(req)
 	if err != nil {
 		return fmt.Errorf("handing image to %s's instance: %w: %w", p.name, errTransport, err)
