@@ -8,7 +8,6 @@ const (
 	msgNotCheckedYetDetail = "Первая проверка ещё не завершилась — подождите несколько секунд."
 
 	msgBadOrigin        = "Запрос отклонён: Link Monitor принимает обращения только со своего окна."
-	msgNoToken          = "Нет доступа: запрос без ключа окна. Откройте Link Monitor из значка в трее."
 	msgNeedJSON         = "Запрос должен быть в формате JSON."
 	msgNotFound         = "Такого адреса в API нет."
 	msgMethodNotAllowed = "Этот адрес не отвечает на такой запрос."
@@ -100,3 +99,8 @@ const (
 	msgBadLinkAction   = "Неизвестное действие: укажите «up», чтобы подключить, или «down», чтобы отключить."
 	msgLinkUnavailable = "Управление подключением недоступно: Tailscale не подключён к программе."
 )
+
+// msgNoToken names the window's key, which is why gosec takes it for one.
+//
+//nolint:gosec // G101: a user message, not a credential
+const msgNoToken = "Нет доступа: запрос без ключа окна. Откройте Link Monitor из значка в трее."

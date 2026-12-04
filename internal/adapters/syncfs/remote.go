@@ -158,31 +158,43 @@ func (t *RemoteTree) Scan(ctx context.Context, keep func(rel string) bool) ([]fo
 			return nil, fmt.Errorf("listing %s: more than %d entries: %w",
 				t.name, t.maxEntries, ErrScanTooLarge)
 		}
-		for _, e := range entries {
-			rel := path.Join(dir.rel, e.Name())
-			if !keep(rel) {
-				continue
-			}
-			switch {
-			case e.IsDir():
-				// A folder the name rule refuses is left unread, the way an
-				// unsafe file is left uncopied.
-				if _, err := foldersync.SafeRel(rel); err != nil {
-					continue
-				}
-				if dir.depth+1 > t.maxDepth {
-					return nil, fmt.Errorf("listing %s: %s is more than %d folders deep: %w",
-						t.name, rel, t.maxDepth, ErrScanTooDeep)
-				}
-				queue = append(queue, scanDir{rel: rel, depth: dir.depth + 1})
-			case e.Mode().IsRegular():
-				out = append(out, foldersync.Entry{
-					Path: rel, Size: e.Size(), MTime: e.ModTime(),
-				})
-			}
+		dirs, files, err := t.sortEntries(dir, entries, keep)
+		if err != nil {
+			return nil, err
 		}
+		queue = append(queue, dirs...)
+		out = append(out, files...)
 	}
 	return out, nil
+}
+
+// sortEntries splits one listing into the folders still to walk and the
+// regular files found, applying keep, the name rule and the depth bound.
+func (t *RemoteTree) sortEntries(
+	dir scanDir, entries []os.FileInfo, keep func(rel string) bool,
+) (dirs []scanDir, files []foldersync.Entry, err error) {
+	for _, e := range entries {
+		rel := path.Join(dir.rel, e.Name())
+		if !keep(rel) {
+			continue
+		}
+		switch {
+		case e.IsDir():
+			// A folder the name rule refuses is left unread, the way an
+			// unsafe file is left uncopied.
+			if _, err := foldersync.SafeRel(rel); err != nil {
+				continue
+			}
+			if dir.depth+1 > t.maxDepth {
+				return nil, nil, fmt.Errorf("listing %s: %s is more than %d folders deep: %w",
+					t.name, rel, t.maxDepth, ErrScanTooDeep)
+			}
+			dirs = append(dirs, scanDir{rel: rel, depth: dir.depth + 1})
+		case e.Mode().IsRegular():
+			files = append(files, foldersync.Entry{Path: rel, Size: e.Size(), MTime: e.ModTime()})
+		}
+	}
+	return dirs, files, nil
 }
 
 // scanDir is a folder waiting to be listed, and how far below the root it is.

@@ -18,7 +18,7 @@ func TestARecordNeverPrintsItsToken(t *testing.T) {
 	for name, got := range map[string]string{
 		"%v":  fmt.Sprintf("%v", rec),
 		"%+v": fmt.Sprintf("%+v", rec),
-		"%s":  fmt.Sprintf("%s", rec), //nolint:gocritic // the verb is the point of the test
+		"%s":  fmt.Sprintf("%s", rec), //nolint:gocritic,staticcheck // S1025: the verb is the point of the test
 		"*":   fmt.Sprintf("%v", &rec),
 	} {
 		if strings.Contains(got, rec.Token) {

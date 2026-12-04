@@ -33,20 +33,32 @@ func TestEveryRouteRefusesARequestWithoutTheToken(t *testing.T) {
 		body    string
 		headers map[string]string
 	}{
-		{"state-changing route, no token", http.MethodPost, "/api/files/send",
-			`{"path":"C:\\a.txt"}`, jsonBody},
-		{"state-changing route, wrong token", http.MethodPost, "/api/files/send", `{"path":"C:\\a.txt"}`,
-			map[string]string{"Content-Type": "application/json", TokenHeader: testToken + "x"}},
-		{"state-changing route, a prefix of the token", http.MethodPost, "/api/files/send", `{"path":"C:\\a.txt"}`,
-			map[string]string{"Content-Type": "application/json", TokenHeader: testToken[:10]}},
+		{
+			"state-changing route, no token", http.MethodPost, "/api/files/send",
+			`{"path":"C:\\a.txt"}`, jsonBody,
+		},
+		{
+			"state-changing route, wrong token", http.MethodPost, "/api/files/send", `{"path":"C:\\a.txt"}`,
+			map[string]string{"Content-Type": "application/json", TokenHeader: testToken + "x"},
+		},
+		{
+			"state-changing route, a prefix of the token", http.MethodPost, "/api/files/send", `{"path":"C:\\a.txt"}`,
+			map[string]string{"Content-Type": "application/json", TokenHeader: testToken[:10]},
+		},
 		{"read route, no token", http.MethodGet, "/api/status", "", nil},
-		{"read route, wrong token", http.MethodGet, "/api/status", "",
-			map[string]string{TokenHeader: "nope"}},
+		{
+			"read route, wrong token", http.MethodGet, "/api/status", "",
+			map[string]string{TokenHeader: "nope"},
+		},
 		{"an unknown path is refused before it is found missing", http.MethodGet, "/api/nothing", "", nil},
-		{"the query parameter only works on the event stream", http.MethodGet,
-			"/api/status?token=" + testToken, "", nil},
-		{"the query parameter does not work for a POST to the event stream", http.MethodPost,
-			"/api/events?token=" + testToken, "", nil},
+		{
+			"the query parameter only works on the event stream", http.MethodGet,
+			"/api/status?token=" + testToken, "", nil,
+		},
+		{
+			"the query parameter does not work for a POST to the event stream", http.MethodPost,
+			"/api/events?token=" + testToken, "", nil,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := send(h, tc.method, tc.path, tc.body, tc.headers)
@@ -167,16 +179,24 @@ func TestABodyThatIsNotDeclaredJSONIsRefused(t *testing.T) {
 		contentType string
 		want        int
 	}{
-		{"text/plain is what a cross-origin form can send", http.MethodPost, "/api/files/send",
-			"text/plain", http.StatusUnsupportedMediaType},
-		{"a form post", http.MethodPost, "/api/files/send",
-			"application/x-www-form-urlencoded", http.StatusUnsupportedMediaType},
+		{
+			"text/plain is what a cross-origin form can send", http.MethodPost, "/api/files/send",
+			"text/plain", http.StatusUnsupportedMediaType,
+		},
+		{
+			"a form post", http.MethodPost, "/api/files/send",
+			"application/x-www-form-urlencoded", http.StatusUnsupportedMediaType,
+		},
 		{"no content type at all", http.MethodPost, "/api/files/send", "", http.StatusUnsupportedMediaType},
-		{"a DELETE with a body is held to the same rule", http.MethodDelete, "/api/forward",
-			"text/plain", http.StatusUnsupportedMediaType},
+		{
+			"a DELETE with a body is held to the same rule", http.MethodDelete, "/api/forward",
+			"text/plain", http.StatusUnsupportedMediaType,
+		},
 		{"JSON", http.MethodPost, "/api/files/send", "application/json", http.StatusOK},
-		{"JSON with a charset", http.MethodPost, "/api/files/send",
-			"application/json; charset=UTF-8", http.StatusOK},
+		{
+			"JSON with a charset", http.MethodPost, "/api/files/send",
+			"application/json; charset=UTF-8", http.StatusOK,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := send(h, tc.method, tc.path, body, map[string]string{

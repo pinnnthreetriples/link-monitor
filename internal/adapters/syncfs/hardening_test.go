@@ -104,7 +104,7 @@ func TestARemoteFolderWithAnUnsafeNameIsNotDescended(t *testing.T) {
 	root := t.TempDir()
 	remote := peerTree(t, root)
 	write(t, root, "notes.txt", "hello")
-	write(t, root, "dir‮gpj/inside.txt", "x")
+	write(t, root, "dir\u202egpj/inside.txt", "x")
 
 	got, err := remote.Scan(context.Background(), keepAll)
 	if err != nil {

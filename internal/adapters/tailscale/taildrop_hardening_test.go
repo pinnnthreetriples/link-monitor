@@ -20,7 +20,7 @@ func TestSafeBaseRefusesWhatTheSharedFolderRefuses(t *testing.T) {
 
 	for _, name := range []string{
 		"a.txt:hidden", "a::$DATA", "NUL", "nul.txt", "con.txt", "COM1", "lpt9.log", "COM²",
-		"CONIN$", "x.exe.", "invoice‮gpj.exe", "a⁦b", "a‏b",
+		"CONIN$", "x.exe.", "invoice\u202egpj.exe", "a\u2066b", "a\u200fb",
 	} {
 		if got, err := safeBase(name); !errors.Is(err, errUnsafeName) {
 			t.Errorf("safeBase(%q) = %q, %v; want errUnsafeName", name, got, err)
@@ -90,7 +90,7 @@ func TestARefusedInboxEntryDoesNotHoldBackTheFilesBehindIt(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
-	d := &fakeDaemon{waiting: []apitype.WaitingFile{{Name: "‏bad.txt"}, {Name: "good.txt"}}}
+	d := &fakeDaemon{waiting: []apitype.WaitingFile{{Name: "\u200fbad.txt"}, {Name: "good.txt"}}}
 
 	got, err := newTestClient(d, &fakeRunner{}).ReceiveFiles(context.Background(), dir)
 	if !errors.Is(err, errUnsafeName) {

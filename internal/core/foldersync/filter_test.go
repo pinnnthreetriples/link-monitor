@@ -97,7 +97,7 @@ func TestSafeRelRefusesBidirectionalControls(t *testing.T) {
 			t.Errorf("SafeRel(%q) = %q, %v; want ErrUnsafeName", rel, got, err)
 		}
 	}
-	for _, rel := range []string{"‫x", "dir/⁦y/z"} {
+	for _, rel := range []string{"\u202bx", "dir/\u2066y/z"} {
 		if _, err := SafeRel(rel); !errors.Is(err, ErrUnsafeName) {
 			t.Errorf("SafeRel(%q) accepted a bidi control", rel)
 		}
@@ -115,7 +115,7 @@ func TestSafeRelRefusesBidirectionalControls(t *testing.T) {
 func TestSafeComponentRefusesSeparatorsAndAcceptsPlainNames(t *testing.T) {
 	t.Parallel()
 
-	for _, bad := range []string{"", ".", "..", "a/b", `a`, "x:y", "NUL", "x.exe."} {
+	for _, bad := range []string{"", ".", "..", "a/b", "a\b", "x:y", "NUL", "x.exe."} {
 		if err := SafeComponent(bad); !errors.Is(err, ErrUnsafeName) {
 			t.Errorf("SafeComponent(%q) = %v, want ErrUnsafeName", bad, err)
 		}

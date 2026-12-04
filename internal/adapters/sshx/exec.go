@@ -47,7 +47,11 @@ func (w *cappedWriter) Write(p []byte) (int, error) {
 		}
 		return 0, errOutputTooLarge
 	}
-	return w.buf.Write(p)
+	n, err := w.buf.Write(p)
+	if err != nil {
+		return n, fmt.Errorf("buffering command output: %w", err)
+	}
+	return n, nil
 }
 
 // Run executes one command on the peer and collects both streams.

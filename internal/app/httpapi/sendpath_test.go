@@ -82,20 +82,36 @@ func TestFilesSendOnlyGoesToAPeerTheTailnetLists(t *testing.T) {
 		want  int
 		wants string
 	}{
-		{"the configured peer needs no listing",
+		{
+			"the configured peer needs no listing",
 			Deps{DefaultPeer: "win-sttm11d02rd", Peers: &fakePeers{err: errBoom}},
-			"", http.StatusOK, "win-sttm11d02rd"},
-		{"another listed peer", Deps{DefaultPeer: "win-sttm11d02rd", Peers: known},
-			"iphone181", http.StatusOK, "iphone181"},
-		{"a listed address", Deps{DefaultPeer: "win-sttm11d02rd", Peers: known},
-			"100.64.6.3", http.StatusOK, "100.64.6.3"},
-		{"the name is not case sensitive", Deps{DefaultPeer: "win-sttm11d02rd", Peers: known},
-			"IPHONE181", http.StatusOK, "IPHONE181"},
-		{"a machine the tailnet does not list", Deps{DefaultPeer: "win-sttm11d02rd", Peers: known},
-			"evil.example", http.StatusBadRequest, ""},
-		{"the listing failed, so only the configured peer is safe",
+			"", http.StatusOK, "win-sttm11d02rd",
+		},
+		{
+			"another listed peer",
+			Deps{DefaultPeer: "win-sttm11d02rd", Peers: known},
+			"iphone181", http.StatusOK, "iphone181",
+		},
+		{
+			"a listed address",
+			Deps{DefaultPeer: "win-sttm11d02rd", Peers: known},
+			"100.64.6.3", http.StatusOK, "100.64.6.3",
+		},
+		{
+			"the name is not case sensitive",
+			Deps{DefaultPeer: "win-sttm11d02rd", Peers: known},
+			"IPHONE181", http.StatusOK, "IPHONE181",
+		},
+		{
+			"a machine the tailnet does not list",
+			Deps{DefaultPeer: "win-sttm11d02rd", Peers: known},
+			"evil.example", http.StatusBadRequest, "",
+		},
+		{
+			"the listing failed, so only the configured peer is safe",
 			Deps{DefaultPeer: "win-sttm11d02rd", Peers: &fakePeers{err: errBoom}},
-			"iphone181", http.StatusBadRequest, ""},
+			"iphone181", http.StatusBadRequest, "",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			files := &fakeFiles{}
